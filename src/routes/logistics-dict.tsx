@@ -1,5 +1,5 @@
 /**
- * /logistics-dict — קטלוג מילון לוגיסטי מלא + העשרת ידע טכני
+ * /logistics-dict — קטלוג מילון לוגיסטי מלא + העשרת ידע טכני + ADMIN/Studio
  */
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -20,12 +20,18 @@ import {
   Truck,
   Warehouse,
   X,
+  Shield,
+  Video,
+  Pencil,
+  Save,
+  Film,
 } from "lucide-react";
 import { PageHeader } from "@/components/AppShell";
 import {
   getLogisticsDictFn,
   refreshLogisticsDictFn,
   enrichProductKnowledgeFn,
+  updateLogisticsDictItemFn,
   type LogisticsDictItem,
   type ProductKnowledge,
 } from "@/lib/logistics-dict.functions";
@@ -35,14 +41,34 @@ export const Route = createFileRoute("/logistics-dict")({
   head: () => ({
     meta: [
       { title: "מילון לוגיסטי — ח. סבן" },
-      { name: "description", content: "קטלוג מלא מטאב מילון_לוגיסט · מק״ט, מחיר, מחסן, ידע טכני" },
+      { name: "description", content: "קטלוג מלא מטאב מילון_לוגיסט · מק״ט, מחיר, מחסן, ידע טכני, סרטון" },
     ],
   }),
   component: LogisticsDictPage,
 });
 
 const PAGE_SIZE = 100;
-type PriceFilter = "all" | "with_price" | "no_price" | "no_image";
+type PriceFilter = "all" | "with_price" | "no_price" | "no_image" | "no_video";
+
+function youtubeEmbed(url: string): string | null {
+  try {
+    const u = new URL(url.trim());
+    if (u.hostname.includes("youtu.be")) {
+      const id = u.pathname.replace("/", "").trim();
+      return id ? `https://www.youtube.com/embed/${id}` : null;
+    }
+    if (u.hostname.includes("youtube.com")) {
+      const id = u.searchParams.get("v");
+      if (id) return `https://www.youtube.com/embed/${id}`;
+      const parts = u.pathname.split("/").filter(Boolean);
+      if (parts[0] === "embed" && parts[1]) return `https://www.youtube.com/embed/${parts[1]}`;
+      if (parts[0] === "shorts" && parts[1]) return `https://www.youtube.com/embed/${parts[1]}`;
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
 
 function useDebounced(value: string, ms: number): string {
   const [v, setV] = useState(value);
@@ -72,6 +98,14 @@ function LogisticsDictPage() {
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<LogisticsDictItem | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [adminMode, setAdminMode] = useState(false);
+  const [adminPin, setAdminPin] = useState(() => {
+    try {
+      return sessionStorage.getItem("logistics-admin-pin") || "";
+    } catch {
+      return "";
+    }
+  });
 
   const q = useQuery({
     queryKey: ["logistics-dict-full"],
@@ -90,6 +124,7 @@ function LogisticsDictPage() {
       if (priceFilter === "with_price" && it.listPrice == null && it.netPrice == null) return false;
       if (priceFilter === "no_price" && (it.listPrice != null || it.netPrice != null)) return false;
       if (priceFilter === "no_image" && it.imageUrl) return false;
+      if (priceFilter === "no_video" && it.videoUrl) return false;
       if (!term) return true;
       return (
         it.sku.toLowerCase().includes(term) ||
@@ -130,128 +165,167 @@ function LogisticsDictPage() {
               : `${q.data?.source ?? "מילון_לוגיסט"} · ${q.data?.total ?? 0} מוצרים · ${q.data?.readVia ?? ""}`
         }
         action={
-          <button
-            type="button"
-            onClick={() => void onRefresh()}
-            disabled={q.isFetching || refreshing}
-            className="inline-flex min-h-10 items-center gap-2 rounded-xl border px-3 text-xs font-bold transition hover:bg-muted"
-          >
-            <RefreshCw className={cn("h-4 w-4", (q.isFetching || refreshing) && "animate-spin")} />
-            רענון
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (adminMode) {
+                  setAdminMode(false);
+                  return;
+                }
+                const pin = window.prompt("קוד מנהל (LOGISTICS_ADMIN_PIN):", adminPin) || "";
+                if (!pin.trim()) return;
+                setAdminPin(pin.trim());
+                try {
+                  sessionStorage.setItem("logistics-admin-pin", pin.trim());
+                } catch {
+                  /* ignore */
+                }
+                setAdminMode(true);
+              }}
+              className={cn(
+                "inline-flex min-h-10 items-center gap-2 rounded-xl border px-3 text-xs font-bold transition",
+                adminMode
+                  ? "border-amber-500/50 bg-amber-500/15 text-amber-900"
+                  : "hover:bg-muted",
+              )}
+            >
+              <Shield className="h-4 w-4" />
+              {adminMode ? "מצב מנהל פעיל" : "ADMIN"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void onRefresh()}
+              disabled={q.isFetching || refreshing}
+              className="inline-flex min-h-10 items-center gap-2 rounded-xl border px-3 text-xs font-bold transition hover:bg-muted"
+            >
+              <RefreshCw className={cn("h-4 w-4", (q.isFetching || refreshing) && "animate-spin")} />
+              רענון
+            </button>
+          </div>
         }
       />
 
       <div className="mx-auto max-w-7xl space-y-4 px-4 py-6 md:px-8" dir="rtl">
-        <section className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <section className="grid grid-cols-2 gap-3 md:grid-cols-5">
           <Kpi label="סה״כ מוצרים" value={q.isLoading ? "…" : String(q.data?.total ?? 0)} />
           <Kpi label="תוצאות מסוננות" value={q.isLoading ? "…" : String(filtered.length)} />
           <Kpi label="עם מחיר" value={q.isLoading ? "…" : String(q.data?.withPrice ?? 0)} />
           <Kpi label="עם תמונה" value={q.isLoading ? "…" : String(q.data?.withImage ?? 0)} />
+          <Kpi label="עם סרטון" value={q.isLoading ? "…" : String(q.data?.withVideo ?? 0)} />
         </section>
 
-        <section className="space-y-3 rounded-3xl border border-border/70 bg-card p-4 shadow-sm">
+        <section className="space-y-3 rounded-2xl border bg-card p-4 shadow-sm">
           <div className="relative">
-            <Search className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="חיפוש מק״ט, שם, סלנג (בלות, שק מלט, מקדח…)"
-              className="w-full rounded-2xl border border-border/70 bg-background py-2.5 pr-10 pl-4 text-sm outline-none focus:border-primary"
+              placeholder="חיפוש מק״ט, שם, סלנג, קטגוריה…"
+              className="w-full rounded-xl border bg-background py-2.5 pr-10 pl-3 text-sm outline-none focus:border-primary"
             />
           </div>
           <div className="flex flex-wrap gap-2">
-            <select value={category} onChange={(e) => setCategory(e.target.value)} className="min-h-10 rounded-xl border bg-background px-3 text-xs font-bold">
+            {([["all", "הכל"], ["with_price", "עם מחיר"], ["no_price", "חסר מחיר"], ["no_image", "חסר תמונה"], ["no_video", "חסר סרטון"]] as const).map(([k, label]) => (
+              <button key={k} type="button" onClick={() => setPriceFilter(k)} className={cn("rounded-full border px-3 py-1.5 text-xs font-bold transition", priceFilter === k ? "border-primary bg-primary text-primary-foreground" : "border-border/70 bg-background text-muted-foreground hover:bg-muted")}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="grid gap-2 md:grid-cols-3">
+            <select value={category} onChange={(e) => setCategory(e.target.value)} className="rounded-xl border bg-background px-3 py-2 text-sm">
               <option value="">כל הקטגוריות</option>
               {(q.data?.categories ?? []).map((c) => (
                 <option key={c.name} value={c.name}>{c.name} ({c.count})</option>
               ))}
             </select>
-            <select value={warehouse} onChange={(e) => setWarehouse(e.target.value)} className="min-h-10 rounded-xl border bg-background px-3 text-xs font-bold">
+            <select value={warehouse} onChange={(e) => setWarehouse(e.target.value)} className="rounded-xl border bg-background px-3 py-2 text-sm">
               <option value="">כל המחסנים</option>
               {(q.data?.warehouses ?? []).map((c) => (
                 <option key={c.name} value={c.name}>{c.name} ({c.count})</option>
               ))}
             </select>
-            <select value={driver} onChange={(e) => setDriver(e.target.value)} className="min-h-10 rounded-xl border bg-background px-3 text-xs font-bold">
+            <select value={driver} onChange={(e) => setDriver(e.target.value)} className="rounded-xl border bg-background px-3 py-2 text-sm">
               <option value="">כל הנהגים</option>
               {(q.data?.drivers ?? []).map((c) => (
                 <option key={c.name} value={c.name}>{c.name} ({c.count})</option>
               ))}
             </select>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {([["all", "הכל"], ["with_price", "עם מחיר"], ["no_price", "חסר מחיר"], ["no_image", "חסר תמונה"]] as const).map(([k, label]) => (
-              <button key={k} type="button" onClick={() => setPriceFilter(k)} className={cn("rounded-full border px-3 py-1.5 text-xs font-bold transition", priceFilter === k ? "border-primary bg-primary text-primary-foreground" : "border-border/70 bg-background text-muted-foreground hover:bg-muted")}>
-                {label}
-              </button>
-            ))}
-          </div>
         </section>
 
         {q.isLoading && (
-          <div className="flex items-center justify-center gap-2 py-20 text-muted-foreground">
+          <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
             <Loader2 className="h-5 w-5 animate-spin" />
             טוען קטלוג מלא ממילון_לוגיסט…
           </div>
         )}
 
         {q.isError && (
-          <div className="rounded-2xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
-            <div className="flex items-center gap-2 font-bold"><AlertCircle className="h-4 w-4" />שגיאה בטעינת המילון</div>
-            <p className="mt-1">{(q.error as Error).message}</p>
-            <button type="button" onClick={() => void q.refetch()} className="mt-3 rounded-xl border px-3 py-1.5 text-xs font-bold">נסה שוב</button>
+          <div className="flex items-start gap-2 rounded-2xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
+            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
+            <div>
+              <div className="font-bold">שגיאה בטעינת המילון</div>
+              <div className="text-xs opacity-80">{q.error instanceof Error ? q.error.message : String(q.error)}</div>
+            </div>
           </div>
         )}
 
-        {!q.isLoading && !q.isError && filtered.length === 0 && (
-          <p className="rounded-2xl border border-dashed p-8 text-center text-sm text-muted-foreground">לא נמצאו מוצרים{search ? ` עבור «${search}»` : ""}.</p>
-        )}
+        {!q.isLoading && !q.isError && (
+          <div className="space-y-2">
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {pageItems.map((it) => (
+                <button
+                  key={it.sku + (it.sheetRow || "")}
+                  type="button"
+                  onClick={() => setSelected(it)}
+                  className="flex gap-3 rounded-2xl border bg-card p-3 text-right shadow-sm transition hover:border-primary/40 hover:shadow-md"
+                >
+                  <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl border bg-muted/40">
+                    {it.imageUrl ? (
+                      <img src={it.imageUrl} alt="" className="h-full w-full object-contain" />
+                    ) : (
+                      <div className="flex h-full items-center justify-center text-muted-foreground"><Package className="h-6 w-6 opacity-40" /></div>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[11px] font-bold text-muted-foreground">{it.sku}</div>
+                    <div className="line-clamp-2 text-sm font-bold leading-snug">{it.name}</div>
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {it.category && <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-semibold">{it.category}</span>}
+                      {it.videoUrl && <span className="rounded-full bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">סרטון</span>}
+                    </div>
+                    <div className="mt-1 text-xs font-bold text-primary">{formatPrice(it.netPrice ?? it.listPrice)}</div>
+                  </div>
+                </button>
+              ))}
+            </div>
 
-        <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {pageItems.map((it) => (
-            <li key={it.sku}>
-              <button type="button" onClick={() => setSelected(it)} className="flex h-full w-full flex-col overflow-hidden rounded-3xl border border-border/70 bg-card text-right shadow-sm transition hover:border-primary/40 hover:shadow-md">
-                <div className="relative aspect-[16/10] w-full bg-muted/40">
-                  {it.imageUrl ? (
-                    <img src={it.imageUrl} alt={it.name} loading="lazy" className="h-full w-full object-contain p-2" />
-                  ) : (
-                    <div className="flex h-full items-center justify-center text-muted-foreground"><ImageOff className="h-8 w-8 opacity-40" /></div>
-                  )}
-                </div>
-                <div className="flex flex-1 flex-col gap-1.5 p-3">
-                  <div className="font-mono text-[11px] font-bold text-muted-foreground">{it.sku}</div>
-                  <h3 className="line-clamp-2 font-display text-sm font-bold leading-snug">{it.name}</h3>
-                  <div className="flex flex-wrap gap-1 text-[10px]">
-                    {it.category && <span className="rounded-full bg-muted px-2 py-0.5 font-semibold">{it.category}</span>}
-                    {it.unit && <span className="rounded-full border px-2 py-0.5">{it.unit}</span>}
-                    {it.weightKg != null && <span className="rounded-full border px-2 py-0.5">{it.weightKg} ק״ג</span>}
-                    <span className="rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 font-semibold text-primary">ידע טכני</span>
-                  </div>
-                  {it.deposit && <div className="text-[11px] text-amber-700"><Tag className="ml-1 inline h-3 w-3" />{it.deposit}</div>}
-                  <div className="mt-auto flex items-center justify-between gap-2 pt-1 text-xs">
-                    <span className="font-bold tabular-nums">{it.netPrice != null || it.listPrice != null ? formatPrice(it.netPrice ?? it.listPrice) : "חסר מחיר"}</span>
-                    {it.warehouse && <span className="truncate text-[11px] text-muted-foreground"><Warehouse className="ml-0.5 inline h-3 w-3" />{it.warehouse}</span>}
-                  </div>
-                  {it.keywords && <p className="line-clamp-1 text-[10px] text-muted-foreground">{it.keywords}</p>}
-                </div>
+            <div className="flex items-center justify-between gap-2 pt-2">
+              <button type="button" disabled={safePage <= 0} onClick={() => setPage((p) => Math.max(0, p - 1))} className="inline-flex items-center gap-1 rounded-xl border px-3 py-2 text-xs font-bold disabled:opacity-40">
+                <ChevronRight className="h-4 w-4" /> הקודם
               </button>
-            </li>
-          ))}
-        </ul>
-
-        {filtered.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-card px-4 py-3 text-xs">
-            <span className="text-muted-foreground">עמוד {safePage + 1} מתוך {pageCount} · מציג {pageItems.length} מתוך {filtered.length}</span>
-            <div className="flex items-center gap-2">
-              <button type="button" disabled={safePage <= 0} onClick={() => setPage((p) => Math.max(0, p - 1))} className="inline-flex min-h-9 items-center gap-1 rounded-xl border px-3 font-bold disabled:opacity-40"><ChevronRight className="h-4 w-4" />הקודם</button>
-              <button type="button" disabled={safePage >= pageCount - 1} onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))} className="inline-flex min-h-9 items-center gap-1 rounded-xl border px-3 font-bold disabled:opacity-40">הבא<ChevronLeft className="h-4 w-4" /></button>
+              <span className="text-xs text-muted-foreground">עמוד {safePage + 1} / {pageCount}</span>
+              <button type="button" disabled={safePage >= pageCount - 1} onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))} className="inline-flex items-center gap-1 rounded-xl border px-3 py-2 text-xs font-bold disabled:opacity-40">
+                הבא <ChevronLeft className="h-4 w-4" />
+              </button>
             </div>
           </div>
         )}
       </div>
 
-      {selected && <ProductDrawer item={selected} onClose={() => setSelected(null)} />}
+      {selected && (
+        <ProductDrawer
+          item={selected}
+          adminMode={adminMode}
+          adminPin={adminPin}
+          onClose={() => setSelected(null)}
+          onSaved={(next) => {
+            setSelected(next);
+            void q.refetch();
+          }}
+        />
+      )}
     </>
   );
 }
@@ -265,10 +339,60 @@ function Kpi({ label, value }: { label: string; value: string }) {
   );
 }
 
-function ProductDrawer({ item, onClose }: { item: LogisticsDictItem; onClose: () => void }) {
+function ProductDrawer({
+  item,
+  onClose,
+  adminMode,
+  adminPin,
+  onSaved,
+}: {
+  item: LogisticsDictItem;
+  onClose: () => void;
+  adminMode: boolean;
+  adminPin: string;
+  onSaved: (item: LogisticsDictItem) => void;
+}) {
   const [knowledge, setKnowledge] = useState<ProductKnowledge | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveMsg, setSaveMsg] = useState("");
+  const [form, setForm] = useState({
+    name: item.name,
+    category: item.category,
+    unit: item.unit,
+    keywords: item.keywords,
+    techInfo: item.techInfo,
+    techUrl: item.techUrl,
+    videoUrl: item.videoUrl || "",
+    mediaCode: item.mediaCode,
+    imageUrl: item.imageUrl,
+    deposit: item.deposit,
+    weightKg: item.weightKg == null ? "" : String(item.weightKg),
+    warehouse: item.warehouse,
+    driverTruck: item.driverTruck,
+  });
+
+  useEffect(() => {
+    setForm({
+      name: item.name,
+      category: item.category,
+      unit: item.unit,
+      keywords: item.keywords,
+      techInfo: item.techInfo,
+      techUrl: item.techUrl,
+      videoUrl: item.videoUrl || "",
+      mediaCode: item.mediaCode,
+      imageUrl: item.imageUrl,
+      deposit: item.deposit,
+      weightKg: item.weightKg == null ? "" : String(item.weightKg),
+      warehouse: item.warehouse,
+      driverTruck: item.driverTruck,
+    });
+    setEditing(false);
+    setSaveMsg("");
+  }, [item]);
 
   useEffect(() => {
     let cancelled = false;
@@ -305,56 +429,223 @@ function ProductDrawer({ item, onClose }: { item: LogisticsDictItem; onClose: ()
     };
   }, [item]);
 
+  const embed = item.videoUrl ? youtubeEmbed(item.videoUrl) : null;
+
+  async function onSave() {
+    setSaving(true);
+    setSaveMsg("");
+    try {
+      const res = await updateLogisticsDictItemFn({
+        data: {
+          sku: item.sku,
+          sheetRow: item.sheetRow,
+          name: form.name,
+          category: form.category,
+          unit: form.unit,
+          keywords: form.keywords,
+          techInfo: form.techInfo,
+          techUrl: form.techUrl,
+          videoUrl: form.videoUrl,
+          mediaCode: form.mediaCode,
+          imageUrl: form.imageUrl,
+          deposit: form.deposit,
+          weightKg: form.weightKg === "" ? null : Number(form.weightKg),
+          warehouse: form.warehouse,
+          driverTruck: form.driverTruck,
+          adminPin,
+        },
+      });
+      setSaveMsg("נשמר לגיליון מילון_לוגיסט");
+      setEditing(false);
+      onSaved(res.item);
+    } catch (e) {
+      setSaveMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex justify-start" dir="rtl">
       <button type="button" className="absolute inset-0 bg-black/40" aria-label="סגור" onClick={onClose} />
-      <aside className="relative z-10 flex h-full w-full max-w-md flex-col overflow-y-auto border-l bg-card shadow-2xl">
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b bg-card/95 px-4 py-3 backdrop-blur">
-          <h2 className="font-display text-base font-bold">פרטי מוצר · ידע טכני</h2>
-          <button type="button" onClick={onClose} className="rounded-xl border p-2 hover:bg-muted"><X className="h-4 w-4" /></button>
+      <aside className="relative z-10 flex h-full w-full max-w-lg flex-col overflow-y-auto border-l bg-card shadow-2xl">
+        <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b bg-card/95 px-4 py-3 backdrop-blur">
+          <div>
+            <h2 className="font-display text-base font-bold">כרטיס מוצר מקצועי</h2>
+            <p className="text-[11px] text-muted-foreground">מקור אמת לצ׳אט נועה · מילון_לוגיסט</p>
+          </div>
+          <div className="flex items-center gap-2">
+            {adminMode && (
+              <button
+                type="button"
+                onClick={() => setEditing((v) => !v)}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold",
+                  editing ? "border-primary bg-primary/10 text-primary" : "hover:bg-muted",
+                )}
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                {editing ? "תצוגה" : "עריכה"}
+              </button>
+            )}
+            <button type="button" onClick={onClose} className="rounded-xl border p-2 hover:bg-muted">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
+
         <div className="space-y-4 p-4">
           <div className="aspect-video overflow-hidden rounded-2xl border bg-muted/30">
             {item.imageUrl ? (
-              <img src={item.imageUrl} alt={item.name} className="h-full w-full object-contain p-3" />
+              <img src={item.imageUrl} alt={item.name} className="h-full w-full object-contain" />
             ) : (
-              <div className="flex h-full items-center justify-center text-muted-foreground"><Package className="h-12 w-12 opacity-30" /></div>
-            )}
-          </div>
-          <div>
-            <div className="font-mono text-xs font-bold text-muted-foreground">{item.sku}</div>
-            <h3 className="mt-1 font-display text-xl font-extrabold">{item.name}</h3>
-            {knowledge?.summary && <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{knowledge.summary}</p>}
-          </div>
-          <dl className="grid grid-cols-2 gap-2 text-xs">
-            <Field label="קטגוריה" value={item.category || "—"} />
-            <Field label="יחידה" value={item.unit || "—"} />
-            <Field label="משקל" value={item.weightKg != null ? `${item.weightKg} ק״ג` : "—"} />
-            <Field label="פקדון" value={item.deposit || "—"} />
-            <Field label="מחירון" value={formatPrice(item.listPrice)} />
-            <Field label="הנחה %" value={item.discountPct != null ? String(item.discountPct) : "—"} />
-            <Field label="נטו" value={formatPrice(item.netPrice)} />
-            <Field label="mediaCode" value={item.mediaCode || "—"} />
-          </dl>
-          <div className="space-y-2 rounded-2xl border p-3 text-xs">
-            <div className="flex items-center gap-2 font-bold"><Warehouse className="h-4 w-4 text-primary" />מחסן: {item.warehouse || "—"}</div>
-            <div className="flex items-center gap-2 font-bold"><Truck className="h-4 w-4 text-primary" />נהג/משאית: {item.driverTruck || "—"}</div>
-          </div>
-
-          <section className="space-y-3 rounded-2xl border border-primary/20 bg-primary/5 p-3">
-            <div className="flex items-center gap-2 text-sm font-bold text-primary"><Sparkles className="h-4 w-4" />ידע טכני מועשר</div>
-            {loading && (
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                אוסף מידע מהגיליון{item.techUrl ? " ומהרשת" : ""}…
+              <div className="flex h-full flex-col items-center justify-center gap-2 text-muted-foreground">
+                <ImageOff className="h-8 w-8 opacity-50" />
+                <span className="text-xs">אין תמונה במאגר</span>
               </div>
             )}
-            {err && <p className="text-xs text-destructive">{err}</p>}
-            {knowledge && !loading && (
-              <div className="space-y-3 text-xs">
-                <KnowledgeBlock title="שימושים" icon={<BookOpen className="h-3.5 w-3.5" />} items={knowledge.uses} />
-                <KnowledgeBlock title="טיפול ולוגיסטיקה" items={knowledge.handling} />
-                <KnowledgeBlock title="טיפים לשטח" items={knowledge.siteTips} />
+          </div>
+
+          <div>
+            <div className="text-[11px] font-bold text-muted-foreground">מק״ט {item.sku}</div>
+            <h3 className="text-lg font-black leading-snug text-[#102A43]">{item.name}</h3>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {item.category && (
+                <span className="rounded-full bg-[#1769AA]/10 px-2 py-0.5 text-[11px] font-bold text-[#1769AA]">{item.category}</span>
+              )}
+              {item.unit && <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-bold">{item.unit}</span>}
+              {item.videoUrl && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/10 px-2 py-0.5 text-[11px] font-bold text-rose-800">
+                  <Film className="h-3 w-3" /> סרטון
+                </span>
+              )}
+            </div>
+          </div>
+
+          <section className="grid grid-cols-2 gap-2 text-sm">
+            <Field label="מחירון" value={formatPrice(item.listPrice)} />
+            <Field label="נטו לפני מע״מ" value={formatPrice(item.netPrice)} />
+            <Field label="משקל יח׳ (ק״ג)" value={item.weightKg == null ? "—" : String(item.weightKg)} />
+            <Field label="פקדון" value={item.deposit || "—"} />
+            <Field label="מחסן" value={item.warehouse || "—"} />
+            <Field label="נהג / משאית" value={item.driverTruck || "—"} />
+            <Field label="קוד מדיה" value={item.mediaCode || "—"} />
+            <Field label="שורה בגיליון" value={item.sheetRow ? String(item.sheetRow) : "—"} />
+          </section>
+
+          <section className="space-y-2 rounded-2xl border border-[#102A43]/10 bg-[#F3F7FB] p-3">
+            <div className="flex items-center gap-2 text-sm font-black text-[#102A43]">
+              <Video className="h-4 w-4 text-[#1769AA]" />
+              סרטון הדרכה / מוצר
+            </div>
+            {embed ? (
+              <div className="aspect-video overflow-hidden rounded-xl border bg-black">
+                <iframe
+                  title={`סרטון ${item.name}`}
+                  src={embed}
+                  className="h-full w-full"
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                />
+              </div>
+            ) : item.videoUrl ? (
+              <a href={item.videoUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 text-xs font-bold text-primary">
+                <ExternalLink className="h-3.5 w-3.5" /> פתח סרטון
+              </a>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                אין סרטון משויך. במצב מנהל ניתן להוסיף קישור YouTube — הצ׳אט יציג אותו לנציג.
+              </p>
+            )}
+            {item.videoUrl && (
+              <a href={item.videoUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1769AA]">
+                <ExternalLink className="h-3 w-3" /> פתח ב-YouTube
+              </a>
+            )}
+          </section>
+
+          {adminMode && editing && (
+            <section className="space-y-3 rounded-2xl border border-amber-500/40 bg-amber-500/5 p-3">
+              <div className="flex items-center gap-2 text-sm font-black text-amber-950">
+                <Shield className="h-4 w-4" />
+                סטודיו אדמין — עריכת נתוני מוצר
+              </div>
+              <p className="text-[11px] leading-relaxed text-amber-950/80">
+                השדות נשמרים ישירות לטאב מילון_לוגיסט. הצ׳אט והעשרת הידע קוראים מאותו מקור אמת.
+              </p>
+              {([
+                ["name", "שם מוצר רשמי"],
+                ["category", "קטגוריה"],
+                ["unit", "יחידת מידה"],
+                ["keywords", "סלנג / מילות מפתח"],
+                ["techInfo", "מידע טכני"],
+                ["techUrl", "קישור מפרט (techUrl)"],
+                ["videoUrl", "קישור סרטון (YouTube)"],
+                ["imageUrl", "קישור תמונה"],
+                ["mediaCode", "קוד מדיה"],
+                ["deposit", "פקדון"],
+                ["weightKg", "משקל ק״ג"],
+                ["warehouse", "מחסן"],
+                ["driverTruck", "נהג / משאית"],
+              ] as const).map(([key, label]) => (
+                <label key={key} className="block space-y-1">
+                  <span className="text-[10px] font-bold text-muted-foreground">{label}</span>
+                  {key === "techInfo" || key === "keywords" ? (
+                    <textarea
+                      value={form[key]}
+                      onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))}
+                      rows={key === "techInfo" ? 3 : 2}
+                      className="w-full rounded-xl border bg-background px-3 py-2 text-sm outline-none focus:border-primary"
+                    />
+                  ) : (
+                    <input
+                      value={form[key]}
+                      onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))}
+                      className="w-full rounded-xl border bg-background px-3 py-2 text-sm outline-none focus:border-primary"
+                      dir={key.toLowerCase().includes("url") || key === "mediaCode" ? "ltr" : "rtl"}
+                    />
+                  )}
+                </label>
+              ))}
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void onSave()}
+                className="inline-flex w-full min-h-11 items-center justify-center gap-2 rounded-xl bg-[#102A43] px-3 text-sm font-bold text-white disabled:opacity-60"
+              >
+                {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                שמור לגיליון
+              </button>
+              {saveMsg && (
+                <p className={cn("text-xs font-semibold", saveMsg.includes("נשמר") ? "text-emerald-700" : "text-rose-700")}>
+                  {saveMsg}
+                </p>
+              )}
+            </section>
+          )}
+
+          <section className="space-y-2 rounded-2xl border p-3">
+            <div className="flex items-center gap-2 text-sm font-bold">
+              <Sparkles className="h-4 w-4 text-primary" />
+              ידע טכני מאומת / מועשר
+            </div>
+            {loading && (
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" /> מעשיר ידע מהגיליון ומקורות…
+              </div>
+            )}
+            {err && (
+              <div className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                {err}
+              </div>
+            )}
+            {knowledge && (
+              <div className="space-y-3 text-sm">
+                {knowledge.summary && <p className="leading-relaxed font-medium">{knowledge.summary}</p>}
+                <KnowledgeBlock title="שימושים" items={knowledge.uses} icon={<Package className="h-3.5 w-3.5" />} />
+                <KnowledgeBlock title="טיפול באתר" items={knowledge.handling} icon={<Truck className="h-3.5 w-3.5" />} />
+                <KnowledgeBlock title="טיפים לנציג" items={knowledge.siteTips} icon={<BookOpen className="h-3.5 w-3.5" />} />
                 <KnowledgeBlock title="בטיחות" items={knowledge.safety} />
                 {knowledge.relatedTerms.length > 0 && (
                   <div>
@@ -388,7 +679,7 @@ function ProductDrawer({ item, onClose }: { item: LogisticsDictItem; onClose: ()
           )}
           {item.techUrl && (
             <a href={item.techUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-xl border border-primary/30 bg-primary/10 px-3 py-2 text-xs font-bold text-primary">
-              <ExternalLink className="h-4 w-4" />קישור טכני מקור
+              <ExternalLink className="h-4 w-4" /> קישור טכני מקור
             </a>
           )}
         </div>
