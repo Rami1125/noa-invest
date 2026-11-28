@@ -91,7 +91,6 @@ export async function logErrorToSheet(
   inMemoryLogs.unshift(logEntry);
   console.error(`[לוג_שגיאות - ${component}]`, fullMessage, context);
 
-  // אם מוגדר טוקן שירות של גוגל, נבצע batch כתיבה
   const creds = getGoogleCredentials();
   if (creds) {
     try {
@@ -107,9 +106,6 @@ export async function logErrorToSheet(
   }
 }
 
-/**
- * שליפת כל תעודות המשלוח מ-ארכיון_תעודות_גליה
- */
 export async function fetchGalyaArchiveNotes(): Promise<GalyaDeliveryNote[]> {
   const creds = getGoogleCredentials();
   if (!creds) {
@@ -161,8 +157,6 @@ export async function fetchGalyaArchiveNotes(): Promise<GalyaDeliveryNote[]> {
         ramiApproval: getCol("אישור ראמי"),
         harelApproval: getCol("אישור הראל"),
         approvalNote: getCol("הערת אישור"),
-
-        // שדות מוזרקים
         injectedSiteDurationMin: parseFloat(getCol("משך באתר") || "0") || undefined,
         injectedTravelMin: parseFloat(getCol("נסיעה") || "0") || undefined,
         injectedTravelKm: parseFloat(getCol('ק"מ נסיעה') || "0") || undefined,
@@ -187,16 +181,10 @@ export async function fetchGalyaArchiveNotes(): Promise<GalyaDeliveryNote[]> {
   return inMemoryNotes;
 }
 
-/**
- * שליפת כל הביקורים (Visits)
- */
 export async function fetchAllVisits(): Promise<VisitRecord[]> {
   return inMemoryVisits;
 }
 
-/**
- * כתיבה אידמפוטנטית של ביקורים ותעודות מעודכנות לגיליון
- */
 export async function syncSmartDispatchData(
   updatedNotes: GalyaDeliveryNote[],
   updatedVisits: VisitRecord[],
@@ -210,7 +198,6 @@ export async function syncSmartDispatchData(
   const creds = getGoogleCredentials();
   if (creds) {
     try {
-      // 1. כתיבת היסטוריית_ביקורים (batchUpdate)
       const visitRows = [
         [...VISITS_COLUMNS],
         ...updatedVisits.map((v) => [
@@ -243,7 +230,6 @@ export async function syncSmartDispatchData(
       ];
       await writeGoogleSheetBatch(MASTER_SHEET_ID, `${TAB_NAMES.VISITS_HISTORY}!A1:Y`, visitRows);
 
-      // 2. כתיבת אתרי_לקוחות
       const siteRows = [
         [
           "מפתח אתר",
@@ -276,7 +262,6 @@ export async function syncSmartDispatchData(
       ];
       await writeGoogleSheetBatch(MASTER_SHEET_ID, `${TAB_NAMES.CUSTOMER_SITES}!A1:L`, siteRows);
 
-      // 3. כתיבת סיכום_ערים
       const cityRows = [
         [
           "עיר",
@@ -309,16 +294,9 @@ export async function syncSmartDispatchData(
   };
 }
 
-/**
- * שליפת לוג שגיאות
- */
 export function getErrorLogs(): ErrorLogRecord[] {
   return inMemoryLogs;
 }
-
-// -------------------------------------------------------------
-// עזרי תקשורת מול Google Sheets REST API עם Service Account
-// -------------------------------------------------------------
 
 function getGoogleCredentials(): { email: string; privateKey: string } | null {
   const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL || process.env.GCP_CLIENT_EMAIL;
@@ -329,7 +307,6 @@ function getGoogleCredentials(): { email: string; privateKey: string } | null {
   return null;
 }
 
-/** קריאת טווח מגיליון — מיוצא לשימוש ב-customer-history.server */
 export async function readGoogleSheetBatch(sheetId: string, range: string): Promise<unknown[][] | null> {
   const token = await getGoogleAccessToken();
   if (!token) return null;
@@ -343,13 +320,16 @@ export async function readGoogleSheetBatch(sheetId: string, range: string): Prom
   return json.values || [];
 }
 
-async function writeGoogleSheetBatch(
+/** כתיבת טווח לגיליון — מיוצא לעריכת מילון_לוגיסט ומודולי אדמין */
+export async function writeGoogleSheetBatch(
   sheetId: string,
   range: string,
   values: unknown[][],
 ): Promise<void> {
   const token = await getGoogleAccessToken();
-  if (!token) return;
+  if (!token) {
+    throw new Error("אין הרשאת Service Account לכתיבה לגיליון (GOOGLE_SERVICE_ACCOUNT_EMAIL / GOOGLE_PRIVATE_KEY)");
+  }
 
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`;
   const res = await fetch(url, {
