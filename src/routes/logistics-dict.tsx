@@ -32,6 +32,8 @@ import {
   refreshLogisticsDictFn,
   enrichProductKnowledgeFn,
   updateLogisticsDictItemFn,
+  resolveLinkedProductsFn,
+  suggestPrerequisiteFromDictFn,
   type LogisticsDictItem,
   type ProductKnowledge,
 } from "@/lib/logistics-dict.functions";
@@ -41,14 +43,20 @@ export const Route = createFileRoute("/logistics-dict")({
   head: () => ({
     meta: [
       { title: "מילון לוגיסטי — ח. סבן" },
-      { name: "description", content: "קטלוג מלא מטאב מילון_לוגיסט · מק״ט, מחיר, מחסן, ידע טכני, סרטון" },
+      { name: "description", content: "קטלוג מלא מטאב מילון_לוגיסט · מק״ט, מחיר, מחסן, ידע טכני, סרטון, מדד ידע" },
     ],
   }),
   component: LogisticsDictPage,
 });
 
 const PAGE_SIZE = 100;
-type PriceFilter = "all" | "with_price" | "no_price" | "no_image" | "no_video";
+type PriceFilter = "all" | "with_price" | "no_price" | "no_image" | "no_video" | "low_knowledge";
+
+function knowledgeTone(score: number): string {
+  if (score >= 80) return "bg-emerald-500/15 text-emerald-800 border-emerald-500/30";
+  if (score >= 60) return "bg-amber-500/15 text-amber-900 border-amber-500/30";
+  return "bg-rose-500/15 text-rose-800 border-rose-500/30";
+}
 
 function youtubeEmbed(url: string): string | null {
   try {
@@ -125,6 +133,7 @@ function LogisticsDictPage() {
       if (priceFilter === "no_price" && (it.listPrice != null || it.netPrice != null)) return false;
       if (priceFilter === "no_image" && it.imageUrl) return false;
       if (priceFilter === "no_video" && it.videoUrl) return false;
+      if (priceFilter === "low_knowledge" && (it.knowledgeScore ?? 0) >= 60) return false;
       if (!term) return true;
       return (
         it.sku.toLowerCase().includes(term) ||
@@ -207,12 +216,13 @@ function LogisticsDictPage() {
       />
 
       <div className="mx-auto max-w-7xl space-y-4 px-4 py-6 md:px-8" dir="rtl">
-        <section className="grid grid-cols-2 gap-3 md:grid-cols-5">
+        <section className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
           <Kpi label="סה״כ מוצרים" value={q.isLoading ? "…" : String(q.data?.total ?? 0)} />
           <Kpi label="תוצאות מסוננות" value={q.isLoading ? "…" : String(filtered.length)} />
           <Kpi label="עם מחיר" value={q.isLoading ? "…" : String(q.data?.withPrice ?? 0)} />
-          <Kpi label="עם תמונה" value={q.isLoading ? "…" : String(q.data?.withImage ?? 0)} />
           <Kpi label="עם סרטון" value={q.isLoading ? "…" : String(q.data?.withVideo ?? 0)} />
+          <Kpi label="ממוצע מדד ידע" value={q.isLoading ? "…" : String(q.data?.avgKnowledgeScore ?? 0)} />
+          <Kpi label="ידע חלקי (<60)" value={q.isLoading ? "…" : String(q.data?.lowKnowledgeCount ?? 0)} />
         </section>
 
         <section className="space-y-3 rounded-2xl border bg-card p-4 shadow-sm">
@@ -226,7 +236,7 @@ function LogisticsDictPage() {
             />
           </div>
           <div className="flex flex-wrap gap-2">
-            {([["all", "הכל"], ["with_price", "עם מחיר"], ["no_price", "חסר מחיר"], ["no_image", "חסר תמונה"], ["no_video", "חסר סרטון"]] as const).map(([k, label]) => (
+            {([["all", "הכל"], ["with_price", "עם מחיר"], ["no_price", "חסר מחיר"], ["no_image", "חסר תמונה"], ["no_video", "חסר סרטון"], ["low_knowledge", "ידע חלקי"]] as const).map(([k, label]) => (
               <button key={k} type="button" onClick={() => setPriceFilter(k)} className={cn("rounded-full border px-3 py-1.5 text-xs font-bold transition", priceFilter === k ? "border-primary bg-primary text-primary-foreground" : "border-border/70 bg-background text-muted-foreground hover:bg-muted")}>
                 {label}
               </button>
@@ -294,6 +304,12 @@ function LogisticsDictPage() {
                     <div className="mt-1 flex flex-wrap gap-1">
                       {it.category && <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-semibold">{it.category}</span>}
                       {it.videoUrl && <span className="rounded-full bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">סרטון</span>}
+                      <span className={cn("rounded-full border px-1.5 py-0.5 text-[10px] font-bold", knowledgeTone(it.knowledgeScore ?? 0))}>
+                        ידע {it.knowledgeScore ?? 0}
+                      </span>
+                      {(it.prerequisiteSkus?.length ?? 0) > 0 && (
+                        <span className="rounded-full bg-[#1769AA]/10 px-1.5 py-0.5 text-[10px] font-bold text-[#1769AA]">חובה לפני</span>
+                      )}
                     </div>
                     <div className="mt-1 text-xs font-bold text-primary">{formatPrice(it.netPrice ?? it.listPrice)}</div>
                   </div>
@@ -372,7 +388,18 @@ function ProductDrawer({
     weightKg: item.weightKg == null ? "" : String(item.weightKg),
     warehouse: item.warehouse,
     driverTruck: item.driverTruck,
+    listPrice: item.listPrice == null ? "" : String(item.listPrice),
+    netPrice: item.netPrice == null ? "" : String(item.netPrice),
+    prerequisiteSkus: (item.prerequisiteSkus || []).join(", "),
+    relatedSkus: (item.relatedSkus || []).join(", "),
+    confirmPriceChange: false as boolean,
   });
+  const [linkedPre, setLinkedPre] = useState<{ sku: string; name: string }[]>([]);
+  const [linkedRel, setLinkedRel] = useState<{ sku: string; name: string }[]>([]);
+  const [suggesting, setSuggesting] = useState(false);
+  const [suggestions, setSuggestions] = useState<
+    { sku: string; name: string; unit: string; reason: string }[]
+  >([]);
 
   useEffect(() => {
     setForm({
@@ -389,9 +416,39 @@ function ProductDrawer({
       weightKg: item.weightKg == null ? "" : String(item.weightKg),
       warehouse: item.warehouse,
       driverTruck: item.driverTruck,
+      listPrice: item.listPrice == null ? "" : String(item.listPrice),
+      netPrice: item.netPrice == null ? "" : String(item.netPrice),
+      prerequisiteSkus: (item.prerequisiteSkus || []).join(", "),
+      relatedSkus: (item.relatedSkus || []).join(", "),
+      confirmPriceChange: false,
     });
     setEditing(false);
     setSaveMsg("");
+    setSuggestions([]);
+  }, [item]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        if (item.prerequisiteSkus?.length) {
+          const rows = await resolveLinkedProductsFn({ data: { skus: item.prerequisiteSkus } });
+          if (!cancelled) setLinkedPre(rows.map((r) => ({ sku: r.sku, name: r.name })));
+        } else if (!cancelled) setLinkedPre([]);
+        if (item.relatedSkus?.length) {
+          const rows = await resolveLinkedProductsFn({ data: { skus: item.relatedSkus } });
+          if (!cancelled) setLinkedRel(rows.map((r) => ({ sku: r.sku, name: r.name })));
+        } else if (!cancelled) setLinkedRel([]);
+      } catch {
+        if (!cancelled) {
+          setLinkedPre([]);
+          setLinkedRel([]);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [item]);
 
   useEffect(() => {
@@ -435,6 +492,14 @@ function ProductDrawer({
     setSaving(true);
     setSaveMsg("");
     try {
+      const parseSkus = (raw: string) =>
+        raw
+          .split(/[,;\s]+/)
+          .map((s) => s.trim())
+          .filter((s) => /^\d{4,12}$/.test(s));
+      const priceChanged =
+        (form.listPrice !== "" && Number(form.listPrice) !== (item.listPrice ?? NaN)) ||
+        (form.netPrice !== "" && Number(form.netPrice) !== (item.netPrice ?? NaN));
       const res = await updateLogisticsDictItemFn({
         data: {
           sku: item.sku,
@@ -452,6 +517,11 @@ function ProductDrawer({
           weightKg: form.weightKg === "" ? null : Number(form.weightKg),
           warehouse: form.warehouse,
           driverTruck: form.driverTruck,
+          listPrice: form.listPrice === "" ? undefined : Number(form.listPrice),
+          netPrice: form.netPrice === "" ? undefined : Number(form.netPrice),
+          confirmPriceChange: priceChanged ? form.confirmPriceChange === true : undefined,
+          prerequisiteSkus: parseSkus(form.prerequisiteSkus),
+          relatedSkus: parseSkus(form.relatedSkus),
           adminPin,
         },
       });
@@ -533,6 +603,56 @@ function ProductDrawer({
             <Field label="שורה בגיליון" value={item.sheetRow ? String(item.sheetRow) : "—"} />
           </section>
 
+          <section className="space-y-2 rounded-2xl border p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-sm font-black text-[#102A43]">מדד ידע לנציג</div>
+              <span className={cn("rounded-full border px-2.5 py-0.5 text-xs font-bold", knowledgeTone(item.knowledgeScore ?? 0))}>
+                {item.knowledgeScore ?? 0}/100
+              </span>
+            </div>
+            <div className="h-2 overflow-hidden rounded-full bg-muted">
+              <div
+                className="h-full rounded-full bg-[#1769AA] transition-all"
+                style={{ width: `${Math.min(100, item.knowledgeScore ?? 0)}%` }}
+              />
+            </div>
+            {(item.knowledgeGaps?.length ?? 0) > 0 && (
+              <p className="text-[11px] text-muted-foreground">
+                חסר: {(item.knowledgeGaps || []).join(" · ")}
+              </p>
+            )}
+          </section>
+
+          {(linkedPre.length > 0 || linkedRel.length > 0) && (
+            <section className="space-y-2 rounded-2xl border border-amber-500/30 bg-amber-500/5 p-3">
+              <div className="text-sm font-black text-amber-950">מערכת מוצרים (חובה לפני / מקשר)</div>
+              {linkedPre.length > 0 && (
+                <div>
+                  <div className="mb-1 text-[11px] font-bold text-amber-900">חובה לפני יישום</div>
+                  <ul className="space-y-1 text-sm">
+                    {linkedPre.map((x) => (
+                      <li key={x.sku} className="rounded-lg bg-background/80 px-2 py-1.5">
+                        <span className="font-bold">{x.sku}</span> · {x.name}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {linkedRel.length > 0 && (
+                <div>
+                  <div className="mb-1 text-[11px] font-bold text-amber-900">מוצרים מקשרים</div>
+                  <ul className="space-y-1 text-sm">
+                    {linkedRel.map((x) => (
+                      <li key={x.sku} className="rounded-lg bg-background/80 px-2 py-1.5">
+                        <span className="font-bold">{x.sku}</span> · {x.name}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </section>
+          )}
+
           <section className="space-y-2 rounded-2xl border border-[#102A43]/10 bg-[#F3F7FB] p-3">
             <div className="flex items-center gap-2 text-sm font-black text-[#102A43]">
               <Video className="h-4 w-4 text-[#1769AA]" />
@@ -554,13 +674,8 @@ function ProductDrawer({
               </a>
             ) : (
               <p className="text-xs text-muted-foreground">
-                אין סרטון משויך. במצב מנהל ניתן להוסיף קישור YouTube — הצ׳אט יציג אותו לנציג.
+                אין סרטון משויך. במצב מנהל ניתן להוסיף קישור YouTube.
               </p>
-            )}
-            {item.videoUrl && (
-              <a href={item.videoUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1769AA]">
-                <ExternalLink className="h-3 w-3" /> פתח ב-YouTube
-              </a>
             )}
           </section>
 
@@ -570,21 +685,25 @@ function ProductDrawer({
                 <Shield className="h-4 w-4" />
                 סטודיו אדמין — עריכת נתוני מוצר
               </div>
-              <p className="text-[11px] leading-relaxed text-amber-950/80">
-                השדות נשמרים ישירות לטאב מילון_לוגיסט. הצ׳אט והעשרת הידע קוראים מאותו מקור אמת.
-              </p>
+              <div className="rounded-xl border border-rose-500/30 bg-rose-500/5 p-2 text-[11px] leading-relaxed text-rose-950">
+                עדכון מחיר ופקדון משפיע על מילון_לוגיסט ועל הצ׳אט. סמנו אישור מחיר במפורש לפני שמירה.
+              </div>
               {([
                 ["name", "שם מוצר רשמי"],
                 ["category", "קטגוריה"],
                 ["unit", "יחידת מידה"],
-                ["keywords", "סלנג / מילות מפתח"],
+                ["keywords", "סלנג / מילות מפתח מקצועי"],
                 ["techInfo", "מידע טכני"],
                 ["techUrl", "קישור מפרט (techUrl)"],
                 ["videoUrl", "קישור סרטון (YouTube)"],
                 ["imageUrl", "קישור תמונה"],
                 ["mediaCode", "קוד מדיה"],
                 ["deposit", "פקדון"],
-                ["weightKg", "משקל ק״ג"],
+                ["weightKg", "משקל / מידה (ק\"ג)"],
+                ["listPrice", "מחיר מחירון"],
+                ["netPrice", "מחיר נטו"],
+                ["prerequisiteSkus", "חובה לפני — מק\"טים (פסיקים)"],
+                ["relatedSkus", "מוצרים מקשרים — מק\"טים (פסיקים)"],
                 ["warehouse", "מחסן"],
                 ["driverTruck", "נהג / משאית"],
               ] as const).map(([key, label]) => (
@@ -592,21 +711,90 @@ function ProductDrawer({
                   <span className="text-[10px] font-bold text-muted-foreground">{label}</span>
                   {key === "techInfo" || key === "keywords" ? (
                     <textarea
-                      value={form[key]}
+                      value={String(form[key] ?? "")}
                       onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))}
                       rows={key === "techInfo" ? 3 : 2}
                       className="w-full rounded-xl border bg-background px-3 py-2 text-sm outline-none focus:border-primary"
                     />
                   ) : (
                     <input
-                      value={form[key]}
+                      value={String(form[key] ?? "")}
                       onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))}
                       className="w-full rounded-xl border bg-background px-3 py-2 text-sm outline-none focus:border-primary"
-                      dir={key.toLowerCase().includes("url") || key === "mediaCode" ? "ltr" : "rtl"}
+                      dir={key.toLowerCase().includes("url") || key === "mediaCode" || key.includes("Sku") ? "ltr" : "rtl"}
                     />
                   )}
                 </label>
               ))}
+              <label className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-background px-3 py-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={form.confirmPriceChange}
+                  onChange={(e) => setForm((f) => ({ ...f, confirmPriceChange: e.target.checked }))}
+                  className="mt-0.5"
+                />
+                <span>
+                  <span className="font-bold text-rose-800">מאשר עדכון מחיר בגיליון</span>
+                  <span className="block text-muted-foreground">חובה רק אם שינית מחירון / נטו</span>
+                </span>
+              </label>
+
+              <button
+                type="button"
+                disabled={suggesting}
+                onClick={() => {
+                  setSuggesting(true);
+                  void (async () => {
+                    try {
+                      const res = await suggestPrerequisiteFromDictFn({
+                        data: { sku: item.sku, name: item.name, category: item.category },
+                      });
+                      setSuggestions(
+                        res.suggestions.map((s) => ({
+                          sku: s.sku,
+                          name: s.name,
+                          unit: s.unit,
+                          reason: s.reason,
+                        })),
+                      );
+                      if (!res.suggestions.length) setSaveMsg(res.note);
+                    } catch (e) {
+                      setSaveMsg(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setSuggesting(false);
+                    }
+                  })();
+                }}
+                className="inline-flex w-full min-h-10 items-center justify-center gap-2 rounded-xl border border-[#1769AA]/40 bg-[#1769AA]/10 px-3 text-xs font-bold text-[#102A43] disabled:opacity-60"
+              >
+                {suggesting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                הצע מוצר חובה-לפני מהמילון
+              </button>
+
+              {suggestions.length > 0 && (
+                <div className="space-y-1 rounded-xl border bg-background p-2">
+                  <div className="text-[11px] font-bold">הצעות (יש לאמת מול יצרן)</div>
+                  {suggestions.map((s) => (
+                    <button
+                      key={s.sku}
+                      type="button"
+                      className="flex w-full flex-col rounded-lg border px-2 py-1.5 text-right text-xs hover:bg-muted"
+                      onClick={() =>
+                        setForm((f) => ({
+                          ...f,
+                          prerequisiteSkus: f.prerequisiteSkus
+                            ? `${f.prerequisiteSkus}, ${s.sku}`
+                            : s.sku,
+                        }))
+                      }
+                    >
+                      <span className="font-bold">{s.sku} · {s.name}</span>
+                      <span className="text-muted-foreground">{s.reason}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
               <button
                 type="button"
                 disabled={saving}
@@ -647,16 +835,6 @@ function ProductDrawer({
                 <KnowledgeBlock title="טיפול באתר" items={knowledge.handling} icon={<Truck className="h-3.5 w-3.5" />} />
                 <KnowledgeBlock title="טיפים לנציג" items={knowledge.siteTips} icon={<BookOpen className="h-3.5 w-3.5" />} />
                 <KnowledgeBlock title="בטיחות" items={knowledge.safety} />
-                {knowledge.relatedTerms.length > 0 && (
-                  <div>
-                    <div className="mb-1 font-bold text-muted-foreground">מונחים קשורים</div>
-                    <div className="flex flex-wrap gap-1">
-                      {knowledge.relatedTerms.map((t) => (
-                        <span key={t} className="rounded-full bg-muted px-2 py-0.5 font-semibold">{t}</span>
-                      ))}
-                    </div>
-                  </div>
-                )}
                 <div className="border-t pt-2 text-[10px] text-muted-foreground">
                   מקורות: {knowledge.sources.join(" · ")}
                   {knowledge.fromAi ? " · תוכן AI — לא מחליף מפרט יצרן" : ""}
