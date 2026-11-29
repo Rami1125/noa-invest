@@ -1,5 +1,6 @@
 /**
  * מילון_לוגיסט — טעינת קטלוג מלא (A1:Q2620) עם cache + עדכון אדמין
+ * כולל: מדד ידע, מוצר חובה-לפני, מוצר מקשר, עדכון מחיר מבוקר
  */
 import {
   readGoogleSheetBatch,
@@ -29,9 +30,11 @@ export type LogisticsDictItem = {
   netPrice: number | null;
   mediaCode: string;
   imageUrl: string;
-  /** קישור סרטון הדרכה (עמודה Q או סמן | סרטון: בתוך עמודת סלנג) */
   videoUrl: string;
-  /** מספר שורה בגיליון (1-based כולל כותרת) — לכתיבה חוזרת */
+  prerequisiteSkus: string[];
+  relatedSkus: string[];
+  knowledgeScore: number;
+  knowledgeGaps: string[];
   sheetRow?: number;
 };
 
@@ -41,6 +44,8 @@ export type LogisticsDictPayload = {
   withPrice: number;
   withImage: number;
   withVideo: number;
+  avgKnowledgeScore: number;
+  lowKnowledgeCount: number;
   categories: { name: string; count: number }[];
   warehouses: { name: string; count: number }[];
   drivers: { name: string; count: number }[];
@@ -64,43 +69,79 @@ function parseNumber(raw: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+function parseSkuList(raw: string): string[] {
+  return raw
+    .split(/[,;\s]+/)
+    .map((s) => s.trim())
+    .filter((s) => /^\d{4,12}$/.test(s));
+}
+
 function parseSlang(raw: string): {
   keywords: string;
   techInfo: string;
   techUrl: string;
   videoUrl: string;
+  prerequisiteSkus: string[];
+  relatedSkus: string[];
 } {
   const text = raw.trim();
-  if (!text) return { keywords: "", techInfo: "", techUrl: "", videoUrl: "" };
-
-  let videoUrl = "";
-  const videoRe = /\|\s*סרטון\s*:\s*(https?:\/\/[^\s|"']+)/i;
-  const videoMatch = text.match(videoRe);
-  if (videoMatch) {
-    videoUrl = videoMatch[1] || "";
+  if (!text) {
+    return {
+      keywords: "",
+      techInfo: "",
+      techUrl: "",
+      videoUrl: "",
+      prerequisiteSkus: [],
+      relatedSkus: [],
+    };
   }
 
-  const cleaned = text.replace(videoRe, "").trim();
+  let work = text;
+  let videoUrl = "";
+  const videoRe = /\|\s*סרטון\s*:\s*(https?:\/\/[^\s|"']+)/i;
+  const videoMatch = work.match(videoRe);
+  if (videoMatch) {
+    videoUrl = videoMatch[1] || "";
+    work = work.replace(videoRe, "").trim();
+  }
+
+  let prerequisiteSkus: string[] = [];
+  const preRe = /\|\s*חובה[_\s-]*לפני\s*:\s*([^|]+)/i;
+  const preMatch = work.match(preRe);
+  if (preMatch) {
+    prerequisiteSkus = parseSkuList(preMatch[1] || "");
+    work = work.replace(preRe, "").trim();
+  }
+
+  let relatedSkus: string[] = [];
+  const relRe = /\|\s*מקשר\s*:\s*([^|]+)/i;
+  const relMatch = work.match(relRe);
+  if (relMatch) {
+    relatedSkus = parseSkuList(relMatch[1] || "");
+    work = work.replace(relRe, "").trim();
+  }
+
   const splitRe = /\|\s*מידע\s*טכני\s*:/i;
-  const parts = cleaned.split(splitRe);
+  const parts = work.split(splitRe);
   const keywords = (parts[0] || "").trim();
   let techInfo = parts.length > 1 ? parts.slice(1).join(" | ").trim() : "";
 
-  const urlMatch = cleaned.match(/https?:\/\/[^\s|"']+/i);
+  const urlMatch = work.match(/https?:\/\/[^\s|"']+/i);
   const techUrl = urlMatch ? urlMatch[0] : "";
   if (techUrl && techInfo.includes(techUrl)) {
     techInfo = techInfo.replace(techUrl, "").replace(/\s{2,}/g, " ").trim();
   }
 
-  return { keywords, techInfo, techUrl, videoUrl };
+  return { keywords, techInfo, techUrl, videoUrl, prerequisiteSkus, relatedSkus };
 }
 
-/** בניית תא סלנג/טכני לכתיבה חזרה לגיליון (עמודה E) */
 export function buildSlangCell(input: {
   keywords?: string;
   techInfo?: string;
   techUrl?: string;
   videoUrl?: string;
+  prerequisiteSkus?: string[];
+  relatedSkus?: string[];
 }): string {
   const parts: string[] = [];
   const kw = (input.keywords || "").trim();
@@ -113,7 +154,66 @@ export function buildSlangCell(input: {
   }
   const video = (input.videoUrl || "").trim();
   if (video) parts.push(`סרטון: ${video}`);
+  const pre = (input.prerequisiteSkus || []).map((s) => s.trim()).filter(Boolean);
+  if (pre.length) parts.push(`חובה_לפני: ${pre.join(",")}`);
+  const rel = (input.relatedSkus || []).map((s) => s.trim()).filter(Boolean);
+  if (rel.length) parts.push(`מקשר: ${rel.join(",")}`);
   return parts.join(" | ");
+}
+
+export function computeKnowledgeScore(item: {
+  name?: string;
+  keywords?: string;
+  techInfo?: string;
+  techUrl?: string;
+  deposit?: string;
+  weightKg?: number | null;
+  imageUrl?: string;
+  videoUrl?: string;
+  listPrice?: number | null;
+  netPrice?: number | null;
+  prerequisiteSkus?: string[];
+  relatedSkus?: string[];
+}): { score: number; gaps: string[] } {
+  let score = 0;
+  const gaps: string[] = [];
+
+  if ((item.name || "").trim().length >= 3) score += 10;
+  else gaps.push("שם מוצר");
+
+  const kw = (item.keywords || "").trim();
+  if (kw.length >= 8) score += 20;
+  else if (kw.length >= 3) score += 10;
+  else gaps.push("סלנג / מילות מפתח");
+
+  if ((item.techInfo || "").trim().length >= 20) score += 20;
+  else if ((item.techInfo || "").trim().length >= 5) score += 10;
+  else gaps.push("מידע טכני");
+
+  if ((item.techUrl || "").trim().startsWith("http")) score += 10;
+  else gaps.push("קישור מפרט");
+
+  if ((item.deposit || "").trim()) score += 10;
+  else gaps.push("פקדון");
+
+  if (item.weightKg != null && Number.isFinite(item.weightKg)) score += 10;
+  else gaps.push("משקל / מידה");
+
+  if ((item.imageUrl || "").trim()) score += 5;
+  else gaps.push("תמונה");
+
+  if ((item.videoUrl || "").trim()) score += 5;
+  else gaps.push("סרטון");
+
+  if (item.listPrice != null || item.netPrice != null) score += 5;
+  else gaps.push("מחיר");
+
+  const links =
+    (item.prerequisiteSkus?.length || 0) + (item.relatedSkus?.length || 0);
+  if (links > 0) score += 5;
+  else gaps.push("מוצר חובה/מקשר");
+
+  return { score: Math.min(100, score), gaps };
 }
 
 function mapRow(row: unknown[], sheetRow?: number): LogisticsDictItem | null {
@@ -127,7 +227,7 @@ function mapRow(row: unknown[], sheetRow?: number): LogisticsDictItem | null {
   const colQ = cell(row, 16);
   const videoUrl = colQ || slang.videoUrl || "";
 
-  return {
+  const base = {
     sku,
     name: cell(row, 1) || sku,
     category: cell(row, 2),
@@ -145,6 +245,14 @@ function mapRow(row: unknown[], sheetRow?: number): LogisticsDictItem | null {
     mediaCode: cell(row, 14),
     imageUrl: cell(row, 15),
     videoUrl,
+    prerequisiteSkus: slang.prerequisiteSkus,
+    relatedSkus: slang.relatedSkus,
+  };
+  const ks = computeKnowledgeScore(base);
+  return {
+    ...base,
+    knowledgeScore: ks.score,
+    knowledgeGaps: ks.gaps,
     sheetRow,
   };
 }
@@ -214,6 +322,8 @@ function buildPayload(rows: unknown[][], via: string): LogisticsDictPayload {
   let withPrice = 0;
   let withImage = 0;
   let withVideo = 0;
+  let knowledgeSum = 0;
+  let lowKnowledgeCount = 0;
 
   for (const it of items) {
     if (it.category) catMap.set(it.category, (catMap.get(it.category) || 0) + 1);
@@ -222,6 +332,8 @@ function buildPayload(rows: unknown[][], via: string): LogisticsDictPayload {
     if (it.listPrice != null || it.netPrice != null) withPrice += 1;
     if (it.imageUrl) withImage += 1;
     if (it.videoUrl) withVideo += 1;
+    knowledgeSum += it.knowledgeScore;
+    if (it.knowledgeScore < 60) lowKnowledgeCount += 1;
   }
 
   const sortCount = (a: { count: number; name: string }, b: { count: number; name: string }) =>
@@ -233,6 +345,8 @@ function buildPayload(rows: unknown[][], via: string): LogisticsDictPayload {
     withPrice,
     withImage,
     withVideo,
+    avgKnowledgeScore: items.length > 0 ? Math.round(knowledgeSum / items.length) : 0,
+    lowKnowledgeCount,
     categories: [...catMap.entries()].map(([name, count]) => ({ name, count })).sort(sortCount),
     warehouses: [...whMap.entries()].map(([name, count]) => ({ name, count })).sort(sortCount),
     drivers: [...drvMap.entries()].map(([name, count]) => ({ name, count })).sort(sortCount),
@@ -264,6 +378,8 @@ export async function loadLogisticsDict(force = false): Promise<LogisticsDictPay
       withPrice: 0,
       withImage: 0,
       withVideo: 0,
+      avgKnowledgeScore: 0,
+      lowKnowledgeCount: 0,
       categories: [],
       warehouses: [],
       drivers: [],
@@ -290,6 +406,12 @@ export type LogisticsDictUpdateInput = {
   weightKg?: number | null;
   warehouse?: string;
   driverTruck?: string;
+  listPrice?: number | null;
+  netPrice?: number | null;
+  discountPct?: number | null;
+  confirmPriceChange?: boolean;
+  prerequisiteSkus?: string[];
+  relatedSkus?: string[];
   adminPin?: string;
 };
 
@@ -309,7 +431,7 @@ export async function updateLogisticsDictItem(
   assertAdminPin(input.adminPin);
 
   const sku = String(input.sku || "").trim();
-  if (!sku) throw new Error("חסר מק\"ט");
+  if (!sku) throw new Error('חסר מק"ט');
 
   const sa = await readViaServiceAccount();
   if (!sa) throw new Error("לא ניתן לקרוא את הגיליון עם Service Account — אין כתיבה");
@@ -332,10 +454,18 @@ export async function updateLogisticsDictItem(
       }
     }
   }
-  if (rowIndex < 0) throw new Error(`מק\"ט ${sku} לא נמצא במילון_לוגיסט`);
+  if (rowIndex < 0) throw new Error(`מק"ט ${sku} לא נמצא במילון_לוגיסט`);
 
   const existing = mapRow(rows[rowIndex] as unknown[], rowIndex + 1);
   if (!existing) throw new Error("שורה לא תקינה");
+
+  const priceTouched =
+    input.listPrice !== undefined ||
+    input.netPrice !== undefined ||
+    input.discountPct !== undefined;
+  if (priceTouched && !input.confirmPriceChange) {
+    throw new Error("עדכון מחיר דורש אישור מפורש (confirmPriceChange)");
+  }
 
   const next = {
     keywords: input.keywords != null ? String(input.keywords) : existing.keywords,
@@ -351,6 +481,17 @@ export async function updateLogisticsDictItem(
     weightKg: input.weightKg !== undefined ? input.weightKg : existing.weightKg,
     warehouse: input.warehouse != null ? String(input.warehouse).trim() : existing.warehouse,
     driverTruck: input.driverTruck != null ? String(input.driverTruck).trim() : existing.driverTruck,
+    listPrice: input.listPrice !== undefined ? input.listPrice : existing.listPrice,
+    netPrice: input.netPrice !== undefined ? input.netPrice : existing.netPrice,
+    discountPct: input.discountPct !== undefined ? input.discountPct : existing.discountPct,
+    prerequisiteSkus:
+      input.prerequisiteSkus != null
+        ? input.prerequisiteSkus.map(String).map((s) => s.trim()).filter(Boolean)
+        : existing.prerequisiteSkus,
+    relatedSkus:
+      input.relatedSkus != null
+        ? input.relatedSkus.map(String).map((s) => s.trim()).filter(Boolean)
+        : existing.relatedSkus,
   };
 
   const slangCell = buildSlangCell({
@@ -358,6 +499,8 @@ export async function updateLogisticsDictItem(
     techInfo: next.techInfo,
     techUrl: next.techUrl,
     videoUrl: next.videoUrl,
+    prerequisiteSkus: next.prerequisiteSkus,
+    relatedSkus: next.relatedSkus,
   });
 
   const sheetRow = rowIndex + 1;
@@ -374,13 +517,41 @@ export async function updateLogisticsDictItem(
   await writeGoogleSheetBatch(MASTER_SHEET_ID, `'${DICT_TAB}'!P${sheetRow}`, [[next.imageUrl]]);
   await writeGoogleSheetBatch(MASTER_SHEET_ID, `'${DICT_TAB}'!Q${sheetRow}`, [[next.videoUrl]]);
 
+  if (priceTouched) {
+    await writeGoogleSheetBatch(MASTER_SHEET_ID, `'${DICT_TAB}'!J${sheetRow}`, [[next.listPrice ?? ""]]);
+    await writeGoogleSheetBatch(MASTER_SHEET_ID, `'${DICT_TAB}'!K${sheetRow}`, [[next.discountPct ?? ""]]);
+    await writeGoogleSheetBatch(MASTER_SHEET_ID, `'${DICT_TAB}'!L${sheetRow}`, [[next.netPrice ?? ""]]);
+  }
+
   memoryCache = null;
 
+  const ks = computeKnowledgeScore(next);
   const item: LogisticsDictItem = {
     ...existing,
     ...next,
+    knowledgeScore: ks.score,
+    knowledgeGaps: ks.gaps,
     sheetRow,
   };
 
   return { ok: true, sku, sheetRow, item };
+}
+
+export async function resolveLinkedProducts(
+  skus: string[],
+): Promise<{ sku: string; name: string; unit: string; knowledgeScore: number }[]> {
+  const dict = await loadLogisticsDict(false);
+  const map = new Map(dict.items.map((it) => [it.sku, it]));
+  return skus
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((sku) => {
+      const hit = map.get(sku);
+      return {
+        sku,
+        name: hit?.name || "(לא נמצא במילון)",
+        unit: hit?.unit || "",
+        knowledgeScore: hit?.knowledgeScore ?? 0,
+      };
+    });
 }
