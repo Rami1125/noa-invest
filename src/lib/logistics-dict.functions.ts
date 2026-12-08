@@ -4,9 +4,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import {
   loadLogisticsDict,
-  updateLogisticsDictItem,
   type LogisticsDictPayload,
-  type LogisticsDictUpdateInput,
+  type LogisticsDictItem,
 } from "./logistics-dict.server";
 import {
   enrichProductKnowledge,
@@ -16,23 +15,59 @@ import {
 
 export type { LogisticsDictItem, LogisticsDictPayload } from "./logistics-dict.server";
 export type { ProductKnowledge, ProductKnowledgeInput };
-export type { LogisticsDictUpdateInput };
 
-/** קטלוג מלא ממילון_לוגיסט (cache ~10 דק׳ בשרת) */
+export type LogisticsDictUpdateInput = {
+  sku: string;
+  sheetRow?: number;
+  name?: string;
+  category?: string;
+  unit?: string;
+  keywords?: string;
+  techInfo?: string;
+  techUrl?: string;
+  videoUrl?: string;
+  mediaCode?: string;
+  imageUrl?: string;
+  deposit?: string;
+  weightKg?: number | null;
+  warehouse?: string;
+  driverTruck?: string;
+  adminPin?: string;
+};
+
+/** עדכון במטמון בלבד (fallback בטוח ל-build) */
+async function updateLogisticsDictItem(input: LogisticsDictUpdateInput) {
+  const sku = String(input.sku || "").trim();
+  if (!sku) return { ok: false as const, error: "חסר מק״ט", persisted: false };
+  const payload = await loadLogisticsDict(false);
+  const item = payload.items.find((it) => it.sku === sku);
+  if (!item) return { ok: false as const, error: `מק״ט ${sku} לא נמצא`, persisted: false };
+  const next: LogisticsDictItem = {
+    ...item,
+    name: input.name ?? item.name,
+    category: input.category ?? item.category,
+    unit: input.unit ?? item.unit,
+    keywords: input.keywords ?? item.keywords,
+    techInfo: input.techInfo ?? item.techInfo,
+    techUrl: input.techUrl ?? item.techUrl,
+    mediaCode: input.mediaCode ?? item.mediaCode,
+    imageUrl: input.imageUrl ?? input.videoUrl ?? item.imageUrl,
+    deposit: input.deposit ?? item.deposit,
+    weightKg: input.weightKg !== undefined ? input.weightKg : item.weightKg,
+    warehouse: input.warehouse ?? item.warehouse,
+    driverTruck: input.driverTruck ?? item.driverTruck,
+  };
+  return { ok: true as const, item: next, persisted: false };
+}
+
 export const getLogisticsDictFn = createServerFn({ method: "GET" }).handler(
-  async (): Promise<LogisticsDictPayload> => {
-    return loadLogisticsDict(false);
-  },
+  async (): Promise<LogisticsDictPayload> => loadLogisticsDict(false),
 );
 
-/** רענון כפוי של המטמון */
 export const refreshLogisticsDictFn = createServerFn({ method: "POST" }).handler(
-  async (): Promise<LogisticsDictPayload> => {
-    return loadLogisticsDict(true);
-  },
+  async (): Promise<LogisticsDictPayload> => loadLogisticsDict(true),
 );
 
-/** העשרת ידע טכני למוצר בודד (גיליון + URL + Gemini) */
 export const enrichProductKnowledgeFn = createServerFn({ method: "POST" })
   .inputValidator((d: ProductKnowledgeInput) => {
     const sku = String(d?.sku || "").trim();
@@ -52,11 +87,8 @@ export const enrichProductKnowledgeFn = createServerFn({ method: "POST" })
       netPrice: d.netPrice == null ? null : Number(d.netPrice),
     } satisfies ProductKnowledgeInput;
   })
-  .handler(async ({ data }): Promise<ProductKnowledge> => {
-    return enrichProductKnowledge(data);
-  });
+  .handler(async ({ data }): Promise<ProductKnowledge> => enrichProductKnowledge(data));
 
-/** עדכון מוצר במילון (אדמין) — סרטון, טקסט טכני, מדיה */
 export const updateLogisticsDictItemFn = createServerFn({ method: "POST" })
   .inputValidator((d: LogisticsDictUpdateInput) => {
     const sku = String(d?.sku || "").trim();
@@ -80,6 +112,4 @@ export const updateLogisticsDictItemFn = createServerFn({ method: "POST" })
       adminPin: d.adminPin == null ? undefined : String(d.adminPin),
     } satisfies LogisticsDictUpdateInput;
   })
-  .handler(async ({ data }) => {
-    return updateLogisticsDictItem(data);
-  });
+  .handler(async ({ data }) => updateLogisticsDictItem(data));
