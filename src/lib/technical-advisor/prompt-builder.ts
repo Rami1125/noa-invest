@@ -1,5 +1,6 @@
 /**
  * בניית פקודה מלאה ליועץ הטכני + QA בסיסי
+ * כולל לוגיקת התאמת קהלים דינמית
  */
 import type {
   AdvisorAudience,
@@ -12,6 +13,7 @@ import {
   CONTENT_TYPE_LABELS,
   DETAIL_LABELS,
   TOOL_LABELS,
+  getAudienceAdaptation,
 } from "./master";
 
 export type BuildPromptInput = {
@@ -42,57 +44,112 @@ export type BuildPromptResult = {
   canCopy: boolean;
 };
 
-function slidesStructure(detail: AdvisorDetailLevel): string {
+function slidesStructure(
+  detail: AdvisorDetailLevel,
+  audience: AdvisorAudience,
+): string {
+  const adapt = getAudienceAdaptation(audience);
+
   const extra =
     detail === "deep"
       ? "\nניתן להרחיב שקפים משניים אך אין לוותר על 8 שלבי הליבה."
       : detail === "brief"
-        ? "\nשמור על טקסט קצר בכל שקף — כותרת + 3–5 נקודות. מוכן להעתקה לוואטסאפ."
+        ? "\nשמור על טקסט קצר בכל שקף — כותרת + 3–5 נקודות. מוכן להעתקה."
         : "";
+
+  if (audience === "customers") {
+    return `
+מבנה מצגת / מחברת חובה (8 חלקים) — מותאם ללקוחות החברה:
+1. פתיחה מסקרנת — כותרת, ח. סבן, מסר מרכזי ברור ללקוח.
+2. מה הלקוח רוצה להשיג + שאלות שהוא שואל את עצמו.
+3. הפתרון המקצועי בשפה פשוטה — למה זה עובד.
+4. הכרת המוצרים — שם + למה צריך אותו (בלי סלנג דלפק מיותר).
+5. סדר העבודה הפשוט שלב אחר שלב.
+6. רשימת קניות מומלצת + הסבר קצר לכל פריט.
+7. טעויות נפוצות שכדאי להימנע מהן.
+8. ${adapt.summaryLabel} + טקסט מוכן לשליחה בוואטסאפ.
+${extra}`.trim();
+  }
+
+  if (audience === "contractors") {
+    return `
+מבנה מצגת / מחברת חובה (8 חלקים) — מותאם לקבלנים ומנהלי עבודה:
+1. פתיחה מקצועית + הערך העסקי (זמן / כסף / איכות).
+2. זיהוי תנאי השטח + שאלות אבחון מקצועיות.
+3. הפתרון והשיטה המומלצת.
+4. הכרת המוצרים (מק״ט + שם + יתרון בשטח).
+5. סדר עבודה יעיל + נקודות לחיסכון בזמן.
+6. מוצרים משלימים שחוסכים כסף/זמן + כמויות משוערות.
+7. טעויות יקרות בשטח ואיך להימנע.
+8. ${adapt.summaryLabel}.
+${extra}`.trim();
+  }
+
+  if (audience === "pros") {
+    return `
+מבנה מצגת / מחברת חובה (8 חלקים) — מותאם לאנשי מקצוע ובעלי מלאכה:
+1. פתיחה מקצועית + מסר טכני מרכזי.
+2. תנאי שטח ובדיקות מקדימות.
+3. השיטה המומלצת + מגבלות.
+4. הכרת המוצרים לעומק (מק״ט + שם + התאמות).
+5. שלבי ביצוע מדויקים.
+6. חלופות ומוצרים משלימים מקצועיים.
+7. בקרת איכות + טעויות נפוצות מקצועיות.
+8. ${adapt.summaryLabel}.
+${extra}`.trim();
+  }
+
+  // ברירת מחדל = desk
   return `
 מבנה מצגת / מחברת חובה (8 חלקים) — מותאם לנציגי דלפק:
-1. פתיחה מסקרנת — כותרת, ח. סבן, מסר מרכזי, למה עכשיו (למשל חורף/נובמבר).
-2. זיהוי הבעיה בשטח — מה הלקוח רואה/מרגיש + שאלות אבחון (פתוחות + סגורות).
+1. פתיחה מסקרנת — כותרת, ח. סבן, מסר מרכזי.
+2. זיהוי הבעיה בשטח + שאלות אבחון (פתוחות + סגורות).
 3. הפתרון המקצועי בקצרה — שיטה, יתרונות, מגבלות.
-4. הכרת המוצרים — מק״ט + שם רשמי + סלנג מהמילון הלוגיסטי בלבד + שימוש.
+4. הכרת המוצרים — מק״ט + שם רשמי + סלנג מהמילון + שימוש.
 5. מדריך יישום שלב אחר שלב — קצר וברור לדלפק.
 6. מוצרים משלימים + דוגמת שיחה מלאה (לקוח → שאלה פתוחה → סגורה → פתרון → מוצר → משלים → CTA).
 7. טעויות נפוצות ובקרת איכות.
-8. סיכום לדלפק + טקסט מוכן לשליחה לקבוצת וואטסאפ.
+8. ${adapt.summaryLabel}.
 ${extra}`.trim();
 }
 
-function videoStructure(): string {
+function videoStructure(audience: AdvisorAudience): string {
+  const adapt = getAudienceAdaptation(audience);
   return `
-מבנה תסריט וידאו:
-- פתיחה 5–8 שנ׳: הבעיה בשטח.
-- אבחון 10–15 שנ׳: שאלות לנציג/לקוח (פתוחות + סגורות).
+מבנה תסריט וידאו (מותאם לקהל: ${AUDIENCE_LABELS[audience]}):
+- פתיחה 5–8 שנ׳: הבעיה / הצורך.
+- אבחון 10–15 שנ׳: שאלות מותאמות לקהל.
 - פתרון 20–30 שנ׳: שלבי עבודה.
 - מוצרים 15–20 שנ׳: מק״ט + שם מהמילון + משלימים מוצדקים.
-- סגירה 8–12 שנ׳: סיכום + CTA.
-קריינות עברית, כתוביות קצרות, ללא המצאת נתונים.`.trim();
+- סגירה 8–12 שנ׳: ${adapt.summaryLabel} + CTA.
+קריינות עברית, כתוביות קצרות, ללא המצאת נתונים.
+טון: ${adapt.tone}`.trim();
 }
 
-function guideStructure(): string {
+function guideStructure(audience: AdvisorAudience): string {
+  const adapt = getAudienceAdaptation(audience);
   return `
-מבנה מדריך:
+מבנה מדריך (מותאם לקהל: ${AUDIENCE_LABELS[audience]}):
 1. מתי משתמשים / מתי לא.
 2. הכנת תשתית.
 3. חומרים וכלים (מק״ט מהמילון).
 4. שלבי ביצוע ממוספרים.
 5. בקרת איכות וטעויות נפוצות.
 6. מוצרים משלימים (רק אם נחוצים).
-7. דוגמת שיחת דלפק עם שאלות פתוחות וסגורות.`.trim();
+7. ${adapt.summaryLabel}.
+טון: ${adapt.tone}`.trim();
 }
 
 export function buildAdvisorPrompt(input: BuildPromptInput): BuildPromptResult {
   const topic = input.topic.trim();
+  const adapt = getAudienceAdaptation(input.audience);
+
   const structure =
     input.contentType === "slides" || input.contentType === "desk_training"
-      ? slidesStructure(input.detailLevel)
+      ? slidesStructure(input.detailLevel, input.audience)
       : input.contentType === "video"
-        ? videoStructure()
-        : guideStructure();
+        ? videoStructure(input.audience)
+        : guideStructure(input.audience);
 
   const toolHint =
     input.targetTool === "notebooklm"
@@ -115,6 +172,21 @@ BRAND: ח. סבן חומרי בניין (1994) בע\"מ
 
 === TECHNICAL_ADVISOR_MASTER (חובה — אל תתעלם) ===
 ${input.masterInstructions}
+
+=== התאמת קהל יעד (חובה) ===
+קהל: ${AUDIENCE_LABELS[input.audience]}
+טון נדרש: ${adapt.tone}
+סגנון שאלות: ${adapt.questionsStyle}
+CTA מומלץ: ${adapt.cta}
+מיקוד מבנה: ${adapt.structureFocus}
+רמת עומק: ${adapt.depth}
+איסורים: ${adapt.forbidden}
+
+דוגמאות שאלות פתוחות (התאם לנושא):
+${adapt.exampleOpenQuestions.map((q) => `- ${q}`).join("\n")}
+
+דוגמאות שאלות סגורות (התאם לנושא):
+${adapt.exampleClosedQuestions.map((q) => `- ${q}`).join("\n")}
 
 === בקשת הפקה ===
 נושא: ${topic || "(חסר נושא)"}
@@ -147,9 +219,9 @@ ${toolHint}
 - אין נתונים מומצאים.
 - מוצרים: רק מק״ט + שם + סלנג שקיימים במילון הלוגיסטי (או שצוינו בשדה מוצרים).
 - תמונות: העדף imageUrl אמיתי מהמילון; אחרת סמן "נדרשת תמונה מהקטלוג".
-- חובה: לפחות 2 שאלות פתוחות + 2 שאלות סגורות לדוגמה.
-- חובה: דוגמת שיחת מכירה מלאה לנציג דלפק.
-- יש סיכום מעשי + טקסט מוכן להעתקה לוואטסאפ/מחברת.
+- חובה: לפחות 2 שאלות פתוחות + 2 שאלות סגורות לדוגמה (מותאמות לקהל ולנושא).
+- חובה: התאמה מלאה לטון ולאיסורים של הקהל שנבחר.
+- יש סיכום מעשי לפי סוג הקהל.
 
 הפק את התוצר המלא לפי הכלי. אל תתאר רק איך ליצור — בנה את התוכן עצמו.
 `.trim();
@@ -175,6 +247,12 @@ ${toolHint}
       severity: "critical",
     },
     {
+      id: "audience_adapt",
+      label: "התאמת קהל יעד הוחלה בפקודה",
+      ok: prompt.includes("התאמת קהל יעד") && prompt.includes(AUDIENCE_LABELS[input.audience]),
+      severity: "critical",
+    },
+    {
       id: "structure",
       label: "קיים רצף מקצועי / מבנה 8 שקפים",
       ok: prompt.includes("מבנה") || prompt.includes("שקף"),
@@ -188,8 +266,8 @@ ${toolHint}
     },
     {
       id: "sales",
-      label: "מכירה חכמה / דוגמת שיחה",
-      ok: prompt.includes("שיחה") || prompt.includes("מכירה"),
+      label: "מכירה חכמה / דוגמת שיחה / CTA",
+      ok: prompt.includes("שיחה") || prompt.includes("מכירה") || prompt.includes("CTA"),
       severity: "major",
     },
     {
@@ -201,7 +279,7 @@ ${toolHint}
     {
       id: "images",
       label: "הנחיות תמונות / מילון",
-      ok: prompt.includes("Nano Banana") || prompt.includes("המחשה") || prompt.includes("imageUrl"),
+      ok: prompt.includes("המחשה") || prompt.includes("imageUrl"),
       severity: "minor",
     },
     {
