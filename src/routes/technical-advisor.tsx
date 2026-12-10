@@ -441,7 +441,7 @@ function TechnicalAdvisorPage() {
                   <input
                     value={productQuery}
                     onChange={(e) => setProductQuery(e.target.value)}
-                    placeholder="חפש לפי מק\"ט, שם, סלנג או קטגוריה…"
+                    placeholder="חפש לפי מק״ט, שם, סלנג או קטגוריה…"
                     className="w-full rounded-xl border border-[#DCE6EF] bg-white py-2.5 pr-10 pl-3 text-sm outline-none ring-[#1769AA] focus:ring-2"
                   />
                 </div>
@@ -518,7 +518,7 @@ function TechnicalAdvisorPage() {
                   if (!e.target.value.trim()) setSelectedProducts([]);
                 }}
                 rows={Math.min(6, Math.max(2, products.split("\n").length))}
-                placeholder='בחר מהמילון או הקלד: מק\"ט: 12345 | שם: לוח גבס | imageUrl: https://…'
+                placeholder='בחר מהמילון או הקלד: מק״ט: 12345 | שם: לוח גבס | imageUrl: https://…'
                 className="mt-1.5 w-full rounded-xl border border-[#DCE6EF] bg-white px-3 py-2 font-mono text-[11px] leading-relaxed"
                 dir="rtl"
               />
