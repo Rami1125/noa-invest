@@ -140,20 +140,58 @@ function guideStructure(audience: AdvisorAudience): string {
 טון: ${adapt.tone}`.trim();
 }
 
+
+function podcastStructure(detail: AdvisorDetailLevel, audience: AdvisorAudience): string {
+  const adapt = getAudienceAdaptation(audience);
+  const length =
+    detail === "brief"
+      ? "עד 4 דקות. פורמט Audio Overview: Brief, קריין אחד."
+      : detail === "deep"
+        ? "8–12 דקות. מותר Deep Dive עם שני מנחים, ועדיין עברית קלילה בלי ז'רגון."
+        : "6–8 דקות. פורמט מועדף: Brief, קריין אחד. Deep Dive רק אם מתבקש במפורש.";
+
+  return `
+מבנה פודקסט הדרכת דלפק — שיווק, מכירה ופסיכולוגיית לקוח בחנות חומרי בניין.
+אורך: ${length}
+שפה: עברית מדוברת קלילה, כמו הסבר לעובד חדש בדלפק. בלי מונחי שיווק באנגלית ובלי הרצאה.
+טון: ${adapt.tone}
+CTA: ${adapt.cta}
+
+פרקים (בנה את התסריט המלא, לא תקציר):
+1. פתיחה — למה הלקוח בדלפק חושש לטעות, ומה התפקיד של הנציג.
+2. אבחון — שאלות פתוחות ואז סגורות, מותאמות לנושא ולקהל.
+3. שיטת מכירה — הקשבה, שיקוף הצורך, התאמת פתרון אחד. בלי לדחוף.
+4. המוצר — רק מק״ט + שם + סלנג מהמילון. למה דווקא הוא, במשפט אחד.
+5. משלים — רק אם חוסך טעות או ביקור חוזר. אחרת אמור במפורש שאין צורך.
+6. התנגדויות — "יקר", "אני רק שואל", "כבר יש לי משהו". תשובה קצרה ורגועה לכל אחת.
+7. סגירה — ${adapt.summaryLabel}. משפט אחד שאפשר לשלוח בוואטסאפ.
+
+בסוף, אחרי התסריט, הוסף שלוש הנחיות Studio נפרדות (אותם פרקים):
+- AUDIO: שפה עברית, האורך שלמעלה, פוקוס "הדרכת מכירה קלילה לדלפק בחנות חומרי בניין".
+- SLIDES: מצגת קצרה, שקף אחד לכל פרק, כותרת + עד 4 נקודות, הערת מרצה של משפט.
+- VIDEO: Video Overview קצר (Explainer), עד 90 שניות, אותם מסרים, בלי המצאת אריזה.
+${detail === "deep" ? "אפשר להרחיב דוגמת שיחה מלאה (לקוח → נציג) בכל פרק." : "שמור כל פרק קצר. דוגמה אחת, לא שתיים."}
+`.trim();
+}
+
 export function buildAdvisorPrompt(input: BuildPromptInput): BuildPromptResult {
   const topic = input.topic.trim();
   const adapt = getAudienceAdaptation(input.audience);
 
   const structure =
-    input.contentType === "slides" || input.contentType === "desk_training"
-      ? slidesStructure(input.detailLevel, input.audience)
-      : input.contentType === "video"
-        ? videoStructure(input.audience)
-        : guideStructure(input.audience);
+    input.contentType === "podcast"
+      ? podcastStructure(input.detailLevel, input.audience)
+      : input.contentType === "slides" || input.contentType === "desk_training"
+        ? slidesStructure(input.detailLevel, input.audience)
+        : input.contentType === "video"
+          ? videoStructure(input.audience)
+          : guideStructure(input.audience);
 
   const toolHint =
-    input.targetTool === "notebooklm"
-      ? "הפק מצגת מלאה לפי המבנה. כל שקף = מסר אחד. הערות מרצה קצרות. מוכן להעתקה למחברת ולוואטסאפ."
+    input.contentType === "podcast"
+      ? "הפק חבילה ל-NotebookLM: תסריט מלא בעברית קלילה (המקור שמעלים), ואז הנחיות Audio Overview, Slide Deck ו-Video Overview על אותם פרקים. אל תייצר קובץ שמע — כתוב את מה שהקריין אומר."
+      : input.targetTool === "notebooklm"
+        ? "הפק מצגת מלאה לפי המבנה. כל שקף = מסר אחד. הערות מרצה קצרות. מוכן להעתקה למחברת ולוואטסאפ."
       : input.targetTool === "gemini"
         ? "בצע מחקר/ניתוח רק ממקורות שסופקו. אל תמציא מפרטים. סמן פערים. השתמש במילון הלוגיסטי כשמצוין."
         : input.targetTool === "google_vids"

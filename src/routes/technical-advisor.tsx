@@ -309,7 +309,11 @@ function TechnicalAdvisorPage() {
               סוג תוכן
               <select
                 value={contentType}
-                onChange={(e) => setContentType(e.target.value as AdvisorContentType)}
+                onChange={(e) => {
+                  const next = e.target.value as AdvisorContentType;
+                  setContentType(next);
+                  if (next === "podcast") setTargetTool("notebooklm");
+                }}
                 className="mt-1.5 w-full rounded-xl border border-[#DCE6EF] bg-white px-3 py-2.5 text-sm"
               >
                 {(Object.keys(CONTENT_TYPE_LABELS) as AdvisorContentType[]).map((k) => (
@@ -362,6 +366,14 @@ function TechnicalAdvisorPage() {
               </select>
             </label>
           </div>
+
+          {contentType === "podcast" && (
+            <p className="rounded-xl border border-[#1769AA]/25 bg-[#F3F7FB] px-3 py-2 text-xs leading-relaxed text-[#102A43]">
+              פודקסט דלפק: תסריט שיווק ומכירה בשפה קלילה, עם פסיכולוגיה של לקוח בחנות חומרי בניין.
+              אותם פרקים יוצאים גם כמתווה מצגת וגם כווידאו קצר. מעתיקים ל-NotebookLM — האודיו עצמו נוצר שם
+              (Audio Overview), לא באתר.
+            </p>
+          )}
 
           {/* === Product picker from logistics dictionary === */}
           <div className="space-y-2 rounded-2xl border border-[#1769AA]/25 bg-[#F3F7FB]/60 p-4">
@@ -617,7 +629,7 @@ function TechnicalAdvisorPage() {
             </div>
 
             <p className="text-[11px] font-medium text-[#5A6A7A]">
-              המערכת מפיקה פקודה מוכנה להעתקה ל־{TOOL_LABELS[targetTool]} — לא קובץ מצגת/סרטון סופי.
+              המערכת מפיקה פקודה מוכנה להעתקה ל־{TOOL_LABELS[targetTool]} — לא קובץ מצגת, סרטון או פודקסט סופי.
             </p>
 
             <details className="rounded-2xl border border-[#DCE6EF] bg-[#F3F7FB]/80">

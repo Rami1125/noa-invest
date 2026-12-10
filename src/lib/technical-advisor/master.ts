@@ -216,7 +216,7 @@ export type AdvisorProduction = {
   status: "draft" | "ready";
 };
 
-export type AdvisorContentType = "slides" | "video" | "guide" | "desk_training";
+export type AdvisorContentType = "slides" | "video" | "guide" | "desk_training" | "podcast";
 export type AdvisorAudience = "desk" | "contractors" | "pros" | "customers";
 export type AdvisorDetailLevel = "brief" | "professional" | "deep";
 export type AdvisorTargetTool = "notebooklm" | "gemini" | "google_vids" | "nano_banana";
@@ -226,6 +226,7 @@ export const CONTENT_TYPE_LABELS: Record<AdvisorContentType, string> = {
   video: "סרטון / תסריט",
   guide: "מדריך מקצועי",
   desk_training: "חומר הדרכה לנציגים",
+  podcast: "פודקסט דלפק — שיווק ומכירה",
 };
 
 export const AUDIENCE_LABELS: Record<AdvisorAudience, string> = {
