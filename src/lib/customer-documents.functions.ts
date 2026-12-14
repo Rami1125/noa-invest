@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { getGasUrl, getApiToken } from "@/lib/server-env";
 
 const DEFAULT_GAS_URL =
   "https://script.google.com/macros/s/AKfycbzGOG7GxiXkT-OtUw4obBvGkyw_wKRhv2Jjf4I8qbLATIIMKAN099UHJqqYjdfKV-WwWw/exec";
@@ -31,9 +32,9 @@ export const uploadCustomerDocumentFn = createServerFn({ method: "POST" })
       throw new Error("הקובץ ריק או גדול מהמותר (12MB)");
     }
 
-    const token = process.env.API_TOKEN || process.env.GAS_API_TOKEN;
-    if (!token) throw new Error("API_TOKEN לא מוגדר בשרת");
-    const gasUrl = process.env.GAS_URL || DEFAULT_GAS_URL;
+    const token = getApiToken();
+    if (!token) throw new Error("API_TOKEN / API_TOKEN2 לא מוגדר בשרת");
+    const gasUrl = getGasUrl(DEFAULT_GAS_URL);
 
     const response = await fetch(gasUrl, {
       method: "POST",

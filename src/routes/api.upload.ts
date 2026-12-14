@@ -1,31 +1,24 @@
-import { createFileRoute } from "@tanstack/react-router";
-
 /**
- * Proxy: landing page (notes.html) → Google Apps Script landing_upload.
- * Keeps API key server-side only.
- *
- * Env (Vercel):
- *   APPS_SCRIPT_URL or GAS_URL  — Web App …/exec
- *   NOA_API_KEY or API_TOKEN    — same as Script Properties API_KEY
+ * Upload proxy to Google Apps Script (GAS) Web App.
+ * Env:
+ *   APPS_SCRIPT_URL or GAS_URL or GAS_URL2  — Web App …/exec
+ *   NOA_API_KEY or API_TOKEN or API_TOKEN2    — same as Script Properties API_KEY
  */
-const MAX_B64 = 4_400_000;
-const MIMES = new Set([
-  "application/pdf",
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-]);
+import { createAPIFileRoute } from "@tanstack/react-start/api";
+import { getGasUrl, getApiToken } from "@/lib/server-env";
 
-function gasUrl(): string {
+function resolveGasUrl(): string {
   return (
+    getGasUrl() ||
     process.env["APPS_SCRIPT_URL"] ||
     process.env["GAS_URL"] ||
     ""
   ).trim();
 }
 
-function apiKey(): string {
+function resolveToken(): string {
   return (
+    getApiToken() ||
     process.env["NOA_API_KEY"] ||
     process.env["API_TOKEN"] ||
     process.env["API_KEY"] ||
@@ -33,114 +26,56 @@ function apiKey(): string {
   ).trim();
 }
 
-export const Route = createFileRoute("/api/upload")({
-  server: {
-    handlers: {
-      POST: async ({ request }: { request: Request }) => {
+export const APIRoute = createAPIFileRoute("/api/upload")({
+  POST: async ({ request }) => {
+    try {
+      const gasUrl = resolveGasUrl();
+      const token = resolveToken();
+      if (!gasUrl || !token) {
+        console.error("upload: missing APPS_SCRIPT_URL/GAS_URL/GAS_URL2 or NOA_API_KEY/API_TOKEN/API_TOKEN2");
+        return new Response(JSON.stringify({ ok: false, error: "server_misconfigured" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      const contentType = request.headers.get("content-type") || "";
+      let body: unknown;
+      if (contentType.includes("application/json")) {
+        body = await request.json();
+      } else {
+        const text = await request.text();
         try {
-          let body: Record<string, unknown> = {};
-          try {
-            body = (await request.json()) as Record<string, unknown>;
-          } catch {
-            return Response.json(
-              { ok: false, message: "JSON לא תקין" },
-              { status: 400 },
-            );
-          }
-
-          const note = String(body.noteNumber || "");
-          if (!/^[0-9A-Za-z-]{1,20}$/.test(note)) {
-            return Response.json(
-              { ok: false, message: "מספר תעודה לא תקין" },
-              { status: 400 },
-            );
-          }
-
-          const token = String(body.token || "");
-          if (!token || token.length > 400) {
-            return Response.json(
-              { ok: false, message: "קישור לא תקף" },
-              { status: 400 },
-            );
-          }
-
-          const mimeType = String(body.mimeType || "");
-          if (!MIMES.has(mimeType)) {
-            return Response.json(
-              { ok: false, message: "סוג קובץ לא נתמך" },
-              { status: 400 },
-            );
-          }
-
-          const fileBase64 = String(body.fileBase64 || "");
-          if (!fileBase64 || fileBase64.length > MAX_B64) {
-            return Response.json(
-              { ok: false, message: "הקובץ גדול מדי (עד 3MB)" },
-              { status: 413 },
-            );
-          }
-
-          const endpoint = gasUrl();
-          const key = apiKey();
-          if (!endpoint || !key) {
-            console.error("upload: missing APPS_SCRIPT_URL/GAS_URL or NOA_API_KEY/API_TOKEN");
-            return Response.json(
-              { ok: false, message: "השרת לא מוגדר (env)" },
-              { status: 500 },
-            );
-          }
-
-          const r = await fetch(endpoint, {
-            method: "POST",
-            headers: { "Content-Type": "text/plain;charset=utf-8" },
-            redirect: "follow",
-            body: JSON.stringify({
-              action: "landing_upload",
-              key,
-              noteNumber: note,
-              token,
-              freq: String(body.freq || "2"),
-              reason: String(body.reason || "").slice(0, 1000),
-              mimeType,
-              fileBase64,
-            }),
-            signal: AbortSignal.timeout(55_000),
-          });
-
-          let data: Record<string, unknown> = {};
-          try {
-            data = (await r.json()) as Record<string, unknown>;
-          } catch {
-            return Response.json(
-              { ok: false, message: "תשובה לא תקינה מ-Apps Script" },
-              { status: 502 },
-            );
-          }
-
-          return Response.json({
-            ok: !!data.ok,
-            partial: !!data.partial,
-            duplicate: !!data.duplicate,
-            steps: data.steps || [],
-            message: data.message || data.error || "",
-            noteNumber: data.noteNumber || note,
-            previewUrl: data.previewUrl,
-            fileUrl: data.fileUrl || data.url || "",
-          });
-        } catch (err) {
-          console.error("upload proxy failed", err instanceof Error ? err.message : err);
-          return Response.json(
-            { ok: false, message: "השרת לא זמין, נסה שוב בעוד רגע" },
-            { status: 502 },
-          );
+          body = JSON.parse(text);
+        } catch {
+          body = { raw: text };
         }
-      },
-      GET: async () =>
-        Response.json({
-          ok: true,
-          service: "harel-landing-upload",
-          methods: ["POST"],
-        }),
-    },
+      }
+
+      const payload =
+        typeof body === "object" && body !== null
+          ? { ...(body as Record<string, unknown>), token }
+          : { data: body, token };
+
+      const res = await fetch(gasUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        redirect: "follow",
+        signal: AbortSignal.timeout(60_000),
+      });
+
+      const text = await res.text();
+      return new Response(text, {
+        status: res.status,
+        headers: { "Content-Type": res.headers.get("content-type") || "application/json" },
+      });
+    } catch (e) {
+      console.error("upload proxy error", e);
+      return new Response(
+        JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) }),
+        { status: 500, headers: { "Content-Type": "application/json" } },
+      );
+    }
   },
 });

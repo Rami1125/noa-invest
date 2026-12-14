@@ -13,6 +13,7 @@ import type {
 import { describeError } from "../describe-error";
 import { SAMPLE_GALYA_NOTES, SAMPLE_VISITS } from "./fixtures";
 import { buildCustomerSitesSummary, buildCitiesSummary } from "./estimation-engine";
+import { getGoogleCredentialsFromEnv } from "../server-env";
 
 export const MASTER_SHEET_ID = "1FsLseQrKbIj_AvlE6-dW4J12Gr88P3uaoFVBjEcUjsw";
 
@@ -66,14 +67,10 @@ export const VISITS_COLUMNS = [
   "מפתח אתר",
 ] as const;
 
-// זיכרון מטמון שרתי
 let inMemoryNotes: GalyaDeliveryNote[] = [...SAMPLE_GALYA_NOTES];
 let inMemoryVisits: VisitRecord[] = [...SAMPLE_VISITS];
 const inMemoryLogs: ErrorLogRecord[] = [];
 
-/**
- * כתיבת שגיאה ללוג שגיאות
- */
 export async function logErrorToSheet(
   component: string,
   error: unknown,
@@ -299,12 +296,7 @@ export function getErrorLogs(): ErrorLogRecord[] {
 }
 
 function getGoogleCredentials(): { email: string; privateKey: string } | null {
-  const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL || process.env.GCP_CLIENT_EMAIL;
-  const privateKey = process.env.GOOGLE_PRIVATE_KEY || process.env.GCP_PRIVATE_KEY;
-  if (email && privateKey) {
-    return { email, privateKey: privateKey.replace(/\\n/g, "\n") };
-  }
-  return null;
+  return getGoogleCredentialsFromEnv();
 }
 
 export async function readGoogleSheetBatch(sheetId: string, range: string): Promise<unknown[][] | null> {
@@ -320,7 +312,6 @@ export async function readGoogleSheetBatch(sheetId: string, range: string): Prom
   return json.values || [];
 }
 
-/** כתיבת טווח לגיליון — מיוצא לעריכת מילון_לוגיסט ומודולי אדמין */
 export async function writeGoogleSheetBatch(
   sheetId: string,
   range: string,
@@ -328,7 +319,7 @@ export async function writeGoogleSheetBatch(
 ): Promise<void> {
   const token = await getGoogleAccessToken();
   if (!token) {
-    throw new Error("אין הרשאת Service Account לכתיבה לגיליון (GOOGLE_SERVICE_ACCOUNT_EMAIL / GOOGLE_PRIVATE_KEY)");
+    throw new Error("אין הרשאת Service Account לכתיבה לגיליון (GOOGLE_SERVICE_ACCOUNT_EMAIL(2) / GOOGLE_PRIVATE_KEY(2))");
   }
 
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`;

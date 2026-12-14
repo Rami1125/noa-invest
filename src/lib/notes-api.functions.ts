@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { mapGasHandwrittenRow } from "@/lib/handwritten-sheet";
+import { getGasUrl, requireApiToken } from "@/lib/server-env";
 
 const DEFAULT_GAS_URL =
   "https://script.google.com/macros/s/AKfycbzGOG7GxiXkT-OtUw4obBvGkyw_wKRhv2Jjf4I8qbLATIIMKAN099UHJqqYjdfKV-WwWw/exec";
@@ -8,13 +9,11 @@ let activeGasUrl: string | null = null;
 
 function gasUrl(): string {
   if (activeGasUrl) return activeGasUrl;
-  return (process.env["GAS_URL"] || "").trim() || DEFAULT_GAS_URL;
+  return getGasUrl(DEFAULT_GAS_URL);
 }
 
 function apiToken(): string {
-  const t = process.env["API_TOKEN"];
-  if (!t) throw new Error("API_TOKEN לא מוגדר בשרת (Environment Variables)");
-  return t;
+  return requireApiToken();
 }
 
 async function parseGas(res: Response): Promise<Record<string, unknown>> {
@@ -116,7 +115,6 @@ export const getCatalogFn = createServerFn({ method: "POST" }).handler(async () 
 export const getScanFn = createServerFn({ method: "POST" })
   .inputValidator((d: { noteId?: string; id?: string; fileId?: string }) => d)
   .handler(async ({ data }) => {
-    // הלקוח שולח fileId (מזהה Drive); GAS getFile מצפה ל-id
     const id = String(data?.fileId || data?.id || data?.noteId || "").trim();
     if (!id) throw new Error("חסר מזהה קובץ סריקה (fileId) או מספר תעודה");
     return gasGet("getFile", { id });
