@@ -39,10 +39,10 @@ export type LogisticsDictUpdateInput = {
 /** עדכון במטמון בלבד (fallback בטוח ל-build) */
 async function updateLogisticsDictItem(input: LogisticsDictUpdateInput) {
   const sku = String(input.sku || "").trim();
-  if (!sku) return { ok: false as const, error: "חסר מק\"ט", persisted: false };
+  if (!sku) return { ok: false as const, error: "חסר מק״ט", persisted: false };
   const payload = await loadLogisticsDict(false);
   const item = payload.items.find((it) => it.sku === sku);
-  if (!item) return { ok: false as const, error: `מק\"ט ${sku} לא נמצא`, persisted: false };
+  if (!item) return { ok: false as const, error: `מק״ט ${sku} לא נמצא`, persisted: false };
   const next: LogisticsDictItem = {
     ...item,
     name: input.name ?? item.name,
@@ -115,7 +115,7 @@ export const updateLogisticsDictItemFn = createServerFn({ method: "POST" })
   })
   .handler(async ({ data }) => updateLogisticsDictItem(data));
 
-/** הצלבת מק\"טים מקושרים (חובה-לפני / מקשר) מול המילון הלוגיסטי */
+/** הצלבת מק״טים מקושרים (חובה-לפני / מקשר) מול המילון הלוגיסטי */
 export const resolveLinkedProductsFn = createServerFn({ method: "POST" })
   .inputValidator((d: { skus?: string[] }) => {
     const skus = Array.isArray(d?.skus)
@@ -144,14 +144,14 @@ async function suggestPrerequisiteFromDict(
   input: SuggestPrerequisiteInput,
 ): Promise<SuggestPrerequisiteResult> {
   const sku = String(input.sku || "").trim();
-  if (!sku) return { suggestions: [], note: "חסר מק\"ט" };
+  if (!sku) return { suggestions: [], note: "חסר מק״ט" };
 
   const dict = await loadLogisticsDict(false);
   const self = dict.items.find((it) => it.sku === sku);
   const category = String(input.category || self?.category || "").trim();
   const name = String(input.name || self?.name || "").trim().toLowerCase();
   const nameTokens = name
-    .split(/[\s\-_/]+/)
+    .split(/[\s\-_\/]+/)
     .map((t) => t.trim())
     .filter((t) => t.length >= 2);
 
@@ -186,12 +186,10 @@ async function suggestPrerequisiteFromDict(
       reasons.push(`חפיפת מילים (${tokenHits})`);
     }
 
-    // מוצרים שכבר משמשים כחובה-לפני אצל אחרים באותה קטגוריה — רמז חזק
     if ((it.prerequisiteSkus?.length || 0) === 0 && (it.relatedSkus?.length || 0) > 0) {
       score += 5;
     }
 
-    // העדפה למוצרים עם ידע גבוה יותר
     score += Math.min(15, Math.floor((it.knowledgeScore || 0) / 10));
 
     if (score < 25) continue;
