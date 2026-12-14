@@ -169,7 +169,7 @@ function ChatWhtsScreen() {
         `3. GOOGLE_PRIVATE_KEY (שורה אחת עם \\n)\n` +
         `4. GAS_URL (אופציונלי)\n\n` +
         `שגיאת CORS על manifest.json = Vercel Deployment Protection (SSO).\nלא קשור לגיליון — כבו Protection ב-Preview או התחברו ב-SSO.\n` +
-        `אחרי עדכון משתנים: Redeploy.",
+        `אחרי עדכון משתנים: Redeploy.`,
       quickActions: DEFAULT_ACTIONS,
     });
   }, [notes, notesErr, notesError, customers, idxErr, idxError, catalog, dictErr, push]);
@@ -193,9 +193,9 @@ function ChatWhtsScreen() {
             const qty = m ? Number(/^\d/.test(m[1]) ? m[1] : m[2]) : null;
             const phrase = m ? String(/^\d/.test(m[1]) ? m[2] : m[1]).trim() : chunk;
             const hits = findInDict(phrase, catalog);
-            if (!hits.length) return `❓ ${chunk} — לא זוהה`;
+            if (!hits.length) return "[?] " + chunk + " — לא זוהה";
             const top = hits[0];
-            return `✅ ${top.sku} | ${top.name} | ${qty ?? "?"} ${top.unit}`;
+            return "[OK] " + top.sku + " | " + top.name + " | " + String(qty ?? "?") + " " + top.unit;
           });
           push({
             sender: "noa",
@@ -269,7 +269,7 @@ function ChatWhtsScreen() {
           push({
             sender: "noa",
             statusTag: "נשמר",
-            text: `✅ הידע נשמר${customerNo ? ` תחת #${customerNo}` : ""}.\n«${text}»`,
+            text: "✅ הידע נשמר" + (customerNo ? (" תחת #" + customerNo) : "") + "\n«" + text + "»",
             quickActions: DEFAULT_ACTIONS,
           });
           break;
