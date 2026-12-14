@@ -19,6 +19,7 @@ export default defineConfig({
     server: {
       host: "0.0.0.0",
       port: 3000,
+      allowedHosts: true,
     },
     // Browser-only drawing stack — keep native `canvas` / Node konva entry out of SSR graph
     ssr: {
@@ -43,6 +44,7 @@ export default defineConfig({
     },
   },
   nitro: {
+    preset: "node-server",
     externals: {
       external: [...KONVA_NATIVE_EXTERNALS],
     },
