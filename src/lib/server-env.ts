@@ -26,7 +26,10 @@ export function getGooglePrivateKey(): string {
     "GCP_PRIVATE_KEY",
   );
   // Vercel stores PEM with literal \n — convert to real newlines
-  return raw ? raw.replace(/\n/g, String.fromCharCode(10)) : "";
+  if (!raw) return "";
+  // Vercel often stores PEM as a single line with literal \n sequences
+  const lit = String.fromCharCode(92) + "n"; // backslash + n
+  return raw.includes(lit) ? raw.split(lit).join(String.fromCharCode(10)) : raw;
 }
 
 export function getGoogleCredentialsFromEnv(): { email: string; privateKey: string } | null {
