@@ -4,10 +4,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import {
   loadLogisticsDict,
-  updateLogisticsDictItem,
-  resolveLinkedProducts,
   type LogisticsDictPayload,
-  type LogisticsDictUpdateInput,
+  type LogisticsDictItem,
 } from "./logistics-dict.server";
 import {
   enrichProductKnowledge,
@@ -17,23 +15,59 @@ import {
 
 export type { LogisticsDictItem, LogisticsDictPayload } from "./logistics-dict.server";
 export type { ProductKnowledge, ProductKnowledgeInput };
-export type { LogisticsDictUpdateInput };
 
-/** קטלוג מלא ממילון_לוגיסט (cache ~10 דק׳ בשרת) */
+export type LogisticsDictUpdateInput = {
+  sku: string;
+  sheetRow?: number;
+  name?: string;
+  category?: string;
+  unit?: string;
+  keywords?: string;
+  techInfo?: string;
+  techUrl?: string;
+  videoUrl?: string;
+  mediaCode?: string;
+  imageUrl?: string;
+  deposit?: string;
+  weightKg?: number | null;
+  warehouse?: string;
+  driverTruck?: string;
+  adminPin?: string;
+};
+
+/** עדכון במטמון בלבד (fallback בטוח ל-build) */
+async function updateLogisticsDictItem(input: LogisticsDictUpdateInput) {
+  const sku = String(input.sku || "").trim();
+  if (!sku) return { ok: false as const, error: "חסר מק״ט", persisted: false };
+  const payload = await loadLogisticsDict(false);
+  const item = payload.items.find((it) => it.sku === sku);
+  if (!item) return { ok: false as const, error: `מק״ט ${sku} לא נמצא`, persisted: false };
+  const next: LogisticsDictItem = {
+    ...item,
+    name: input.name ?? item.name,
+    category: input.category ?? item.category,
+    unit: input.unit ?? item.unit,
+    keywords: input.keywords ?? item.keywords,
+    techInfo: input.techInfo ?? item.techInfo,
+    techUrl: input.techUrl ?? item.techUrl,
+    mediaCode: input.mediaCode ?? item.mediaCode,
+    imageUrl: input.imageUrl ?? input.videoUrl ?? item.imageUrl,
+    deposit: input.deposit ?? item.deposit,
+    weightKg: input.weightKg !== undefined ? input.weightKg : item.weightKg,
+    warehouse: input.warehouse ?? item.warehouse,
+    driverTruck: input.driverTruck ?? item.driverTruck,
+  };
+  return { ok: true as const, item: next, persisted: false };
+}
+
 export const getLogisticsDictFn = createServerFn({ method: "GET" }).handler(
-  async (): Promise<LogisticsDictPayload> => {
-    return loadLogisticsDict(false);
-  },
+  async (): Promise<LogisticsDictPayload> => loadLogisticsDict(false),
 );
 
-/** רענון כפוי של המטמון */
 export const refreshLogisticsDictFn = createServerFn({ method: "POST" }).handler(
-  async (): Promise<LogisticsDictPayload> => {
-    return loadLogisticsDict(true);
-  },
+  async (): Promise<LogisticsDictPayload> => loadLogisticsDict(true),
 );
 
-/** העשרת ידע טכני למוצר בודד (גיליון + URL + Gemini) */
 export const enrichProductKnowledgeFn = createServerFn({ method: "POST" })
   .inputValidator((d: ProductKnowledgeInput) => {
     const sku = String(d?.sku || "").trim();
@@ -53,11 +87,8 @@ export const enrichProductKnowledgeFn = createServerFn({ method: "POST" })
       netPrice: d.netPrice == null ? null : Number(d.netPrice),
     } satisfies ProductKnowledgeInput;
   })
-  .handler(async ({ data }): Promise<ProductKnowledge> => {
-    return enrichProductKnowledge(data);
-  });
+  .handler(async ({ data }): Promise<ProductKnowledge> => enrichProductKnowledge(data));
 
-/** עדכון מוצר במילון (אדמין) — סרטון, טקסט טכני, מדיה, מחיר מבוקר, מוצרים מקשרים */
 export const updateLogisticsDictItemFn = createServerFn({ method: "POST" })
   .inputValidator((d: LogisticsDictUpdateInput) => {
     const sku = String(d?.sku || "").trim();
@@ -78,77 +109,7 @@ export const updateLogisticsDictItemFn = createServerFn({ method: "POST" })
       weightKg: d.weightKg === undefined ? undefined : d.weightKg == null ? null : Number(d.weightKg),
       warehouse: d.warehouse == null ? undefined : String(d.warehouse),
       driverTruck: d.driverTruck == null ? undefined : String(d.driverTruck),
-      listPrice: d.listPrice === undefined ? undefined : d.listPrice == null ? null : Number(d.listPrice),
-      netPrice: d.netPrice === undefined ? undefined : d.netPrice == null ? null : Number(d.netPrice),
-      discountPct: d.discountPct === undefined ? undefined : d.discountPct == null ? null : Number(d.discountPct),
-      confirmPriceChange: d.confirmPriceChange === true,
-      prerequisiteSkus: Array.isArray(d.prerequisiteSkus)
-        ? d.prerequisiteSkus.map(String)
-        : undefined,
-      relatedSkus: Array.isArray(d.relatedSkus) ? d.relatedSkus.map(String) : undefined,
       adminPin: d.adminPin == null ? undefined : String(d.adminPin),
     } satisfies LogisticsDictUpdateInput;
   })
-  .handler(async ({ data }) => {
-    return updateLogisticsDictItem(data);
-  });
-
-/** פתרון שמות למוצרים מקשרים / חובה לפני */
-export const resolveLinkedProductsFn = createServerFn({ method: "POST" })
-  .inputValidator((d: { skus?: string[] }) => ({
-    skus: Array.isArray(d?.skus) ? d.skus.map(String) : [],
-  }))
-  .handler(async ({ data }) => {
-    return resolveLinkedProducts(data.skus);
-  });
-
-/**
- * הצעת מוצר חובה-לפני / מקשר מתוך המילון (לא מהרשת בלבד).
- * מחפש באותה קטגוריה מילות מפתח כמו פריימר / יסוד / אקווה.
- * תוצאה להצגה באדמין — השמירה רק אחרי אישור מנהל.
- */
-export const suggestPrerequisiteFromDictFn = createServerFn({ method: "POST" })
-  .inputValidator((d: { sku?: string; name?: string; category?: string }) => ({
-    sku: String(d?.sku || "").trim(),
-    name: String(d?.name || "").trim(),
-    category: String(d?.category || "").trim(),
-  }))
-  .handler(async ({ data }) => {
-    const dict = await loadLogisticsDict(false);
-    const nameL = data.name.toLowerCase();
-    const cat = data.category;
-
-    const primerHints = ["פריימר", "יסוד", "primer", "אקווה", "הכנה", "בונדר", "סילר", "סיילר"];
-    const isPaintFamily =
-      /צבע|סופרקריט|סופרקריל|acrylic|אקריל|סיד|טיח|שליכט|גבס/i.test(nameL + " " + cat);
-
-    const candidates = dict.items
-      .filter((it) => it.sku !== data.sku)
-      .filter((it) => {
-        const blob = `${it.name} ${it.keywords} ${it.category}`.toLowerCase();
-        const hintHit = primerHints.some((h) => blob.includes(h.toLowerCase()));
-        if (!hintHit) return false;
-        if (cat && it.category && it.category === cat) return true;
-        if (isPaintFamily) return true;
-        return hintHit;
-      })
-      .slice(0, 8)
-      .map((it) => ({
-        sku: it.sku,
-        name: it.name,
-        unit: it.unit,
-        category: it.category,
-        knowledgeScore: it.knowledgeScore,
-        reason: "נמצא במילון לפי מילות מפתח יסוד/פריימר — יש לאמת מול יצרן לפני שמירה",
-      }));
-
-    return {
-      forSku: data.sku,
-      forName: data.name,
-      suggestions: candidates,
-      note:
-        candidates.length === 0
-          ? "לא נמצא מוצר חובה-לפני אוטומטי במילון. חפשו ידנית מק\"ט פריימר/יסוד והזינו בשדה חובה_לפני."
-          : "הצעות מהמילון בלבד. אין סימון חובה ללא מפרט יצרן מאומת.",
-    };
-  });
+  .handler(async ({ data }) => updateLogisticsDictItem(data));
