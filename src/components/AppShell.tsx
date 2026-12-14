@@ -4,6 +4,7 @@ import {
   Satellite,
   ClipboardList,
   MessageCircle,
+  Smartphone,
   Users,
   Edit3,
   Sun,
@@ -33,6 +34,7 @@ const NAV: { to: string; label: string; icon: LucideIcon; group?: string }[] = [
   { to: "/ituran", label: "איתוראן", icon: Satellite, group: "שטח" },
   { to: "/tachograph", label: "טכוגרף", icon: Truck, group: "שטח" },
   { to: "/chat", label: "צ'אט נועה", icon: MessageCircle, group: "AI" },
+  { to: "/chat-_whts", label: "צאט ווצאף KAPSO", icon: Smartphone, group: "AI" },
   { to: "/notebook", label: "חדר רנטגן", icon: BookOpen, group: "AI" },
   { to: "/technical-advisor", label: "יועץ טכני", icon: Wrench, group: "AI" },
   { to: "/presentations", label: "מצגות", icon: Presentation, group: "AI" },
@@ -100,7 +102,12 @@ export function StatusPill({ s }: { s: "ok" | "warn" | "fail" | string }) {
 
 function NavLink({ to, label, icon: Icon }: { to: string; label: string; icon: LucideIcon }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const active = to === "/" ? pathname === "/" : pathname.startsWith(to);
+  const active =
+    to === "/"
+      ? pathname === "/"
+      : to === "/chat"
+        ? pathname === "/chat" || pathname.startsWith("/chat/")
+        : pathname === to || pathname.startsWith(`${to}/`);
   return (
     <Link
       to={to}
@@ -178,7 +185,12 @@ export function AppShell({ children }: { children: ReactNode }) {
 
 function MobileNavItem({ to, label, icon: Icon }: { to: string; label: string; icon: LucideIcon }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const active = to === "/" ? pathname === "/" : pathname.startsWith(to);
+  const active =
+    to === "/"
+      ? pathname === "/"
+      : to === "/chat"
+        ? pathname === "/chat" || pathname.startsWith("/chat/")
+        : pathname === to || pathname.startsWith(`${to}/`);
   return (
     <Link
       to={to}

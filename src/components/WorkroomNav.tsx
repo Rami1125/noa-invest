@@ -2,7 +2,7 @@
  * WorkroomNav — ניווט משותף בין דשבורד / ראמי / הראל / צ׳אט / תעודות
  */
 import { Link } from "@tanstack/react-router";
-import { LayoutDashboard, ClipboardList, Crown, MessageSquare, FileText } from "lucide-react";
+import { LayoutDashboard, ClipboardList, Crown, MessageSquare, FileText, Smartphone } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const ITEMS = [
@@ -11,10 +11,11 @@ const ITEMS = [
   { to: "/harel", label: "דשבורד הראל", icon: Crown },
   { to: "/noa-brain", label: "נועה Brain", icon: MessageSquare },
   { to: "/chat", label: "צ׳אט נועה", icon: MessageSquare },
+  { to: "/chat-_whts", label: "צאט ווצאף KAPSO", icon: Smartphone },
   { to: "/notes", label: "תעודות", icon: FileText },
 ] as const;
 
-export function WorkroomNav({ active }: { active?: "inquiry" | "harel" | "chat" | "notes" | "home" | "brain" }) {
+export function WorkroomNav({ active }: { active?: "inquiry" | "harel" | "chat" | "chat-whts" | "notes" | "home" | "brain" }) {
   return (
     <nav
       className="flex flex-wrap gap-1.5 rounded-2xl border border-border/60 bg-card/80 p-1.5 shadow-sm"
@@ -27,6 +28,7 @@ export function WorkroomNav({ active }: { active?: "inquiry" | "harel" | "chat" 
           (active === "inquiry" && to === "/inquiry") ||
           (active === "harel" && to === "/harel") ||
           (active === "chat" && to === "/chat") ||
+          (active === "chat-whts" && to === "/chat-_whts") ||
           (active === "brain" && to === "/noa-brain") ||
           (active === "notes" && to === "/notes");
         return (
