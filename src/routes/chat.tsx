@@ -17,11 +17,15 @@ import {
   AlertTriangle,
   Search,
   Copy,
+  ClipboardCheck,
+  MessageSquare,
+  ExternalLink,
 } from "lucide-react";
 import noa from "@/assets/noa.jpg";
 import { NotePreviewCard, type NoteCardData } from "@/components/chat/NotePreviewCard";
 import { NoaMessageBody } from "@/components/chat/NoaMessageBody";
 import { ChatHistoryDrawer } from "@/components/chat/ChatHistoryDrawer";
+import { OrderNormalizerTab } from "@/components/chat/OrderNormalizerTab";
 import {
   loadChatSessions,
   saveChatSessions,
@@ -53,6 +57,7 @@ export const Route = createFileRoute("/chat")({
       search.review === "1" ||
       search.review === "true" ||
       search.review === "yes",
+    tab: search.tab === "normalize" ? ("normalize" as const) : ("chat" as const),
   }),
   head: () => ({
     meta: [
@@ -78,7 +83,8 @@ type ChatMessage = {
 const PTO_LOOKBACK_MS = 90 * 24 * 3600 * 1000;
 
 function ChatScreen() {
-  const { customerNo: customerNoFromSearch } = Route.useSearch();
+  const { customerNo: customerNoFromSearch, tab: tabFromSearch } = Route.useSearch();
+  const [activeTab, setActiveTab] = useState<"chat" | "normalize">(tabFromSearch);
   const [input, setInput] = useState("");
   const [isThinking, setIsThinking] = useState(false);
   const [isSoundEnabled, setIsSoundEnabled] = useState(true);
@@ -362,7 +368,7 @@ function ChatScreen() {
       dir="rtl"
       className="flex h-[calc(100dvh-65px)] min-h-0 flex-col overflow-hidden bg-[#08111b] text-slate-100 max-lg:h-[calc(100dvh-3.5rem-env(safe-area-inset-bottom,0px))]"
     >
-      <header className="flex items-center justify-between gap-3 border-b border-white/10 bg-[#0c1722]/95 px-4 py-3 backdrop-blur-xl sm:px-5">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#0c1722]/95 px-4 py-3 backdrop-blur-xl sm:gap-3 sm:px-5">
         <div className="flex min-w-0 items-center gap-3">
           <img src={noa} alt="" className="h-11 w-11 rounded-2xl object-cover ring-2 ring-emerald-400/40" />
           <div className="min-w-0">
@@ -378,6 +384,43 @@ function ChatScreen() {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          <div className="flex items-center rounded-xl border border-white/10 bg-black/30 p-0.5 text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => setActiveTab("chat")}
+              className={
+                "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 transition " +
+                (activeTab === "chat"
+                  ? "bg-emerald-600 text-white"
+                  : "text-slate-300 hover:text-white")
+              }
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              צ׳אט חמ״ל
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("normalize")}
+              className={
+                "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 transition " +
+                (activeTab === "normalize"
+                  ? "bg-emerald-600 text-white"
+                  : "text-slate-300 hover:text-white")
+              }
+            >
+              <ClipboardCheck className="h-3.5 w-3.5" />
+              אימון ונרמול הזמנות
+            </button>
+          </div>
+          <a
+            href="/chat?tab=normalize"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="פתח אימון ונרמול הזמנות בחלון/טאב חדש"
+            className="hidden rounded-xl border border-white/10 bg-white/5 p-2.5 text-slate-200 hover:bg-white/10 sm:inline-flex"
+          >
+            <ExternalLink className="h-4 w-4" />
+          </a>
           <button type="button" onClick={() => setHistoryOpen(true)} className="rounded-xl border border-white/10 bg-white/5 p-2.5 text-slate-200" title="היסטוריה">
             <History className="h-4 w-4" />
           </button>
@@ -390,6 +433,14 @@ function ChatScreen() {
         </div>
       </header>
 
+      {activeTab === "normalize" ? (
+        <OrderNormalizerTab
+          notes={notes}
+          initialCustomerNo={activeCustomerNo}
+          isSoundEnabled={isSoundEnabled}
+        />
+      ) : (
+        <>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-4 sm:px-5">
         {messages.map((m) => (
           <div key={m.id} className={"flex " + (m.sender === "user" ? "justify-start" : "justify-end")}>
@@ -488,6 +539,8 @@ function ChatScreen() {
           </button>
         </form>
       </div>
+        </>
+      )}
 
       <ChatHistoryDrawer
         open={historyOpen}

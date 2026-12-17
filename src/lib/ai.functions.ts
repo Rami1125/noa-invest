@@ -79,7 +79,7 @@ function parseDeposits(raw: string): DepositParse {
 
 
 // ───────────── Gemini: מפתחות, מודלים, בקשה עמידה ─────────────
-function resolveGeminiApiKeys(): string[] {
+export function resolveGeminiApiKeys(): string[] {
   const raw = [process.env["GEMINI_API_KEY"], process.env["GEMINI_API_KEYS"], process.env["GOOGLE_API_KEY"]].filter(Boolean).join("\n");
   const seen = new Set<string>();
   const keys: string[] = [];
@@ -105,7 +105,7 @@ function resolveGeminiModels(): string[] {
 }
 
 /** בקשה אחת ל-Gemini עם ניסיונות חוזרים, מעבר בין מפתחות/מודלים, ותקרת זמן כוללת (מתאים ל-serverless). */
-async function geminiRequest(body: Rec, deadline: number): Promise<Rec> {
+export async function geminiRequest(body: Rec, deadline: number): Promise<Rec> {
   const keys = resolveGeminiApiKeys();
   if (!keys.length) throw new Error("GEMINI_API_KEY לא מוגדר או לא תקין (צפוי מפתח שמתחיל ב-AIza…)");
   let lastErr = "";
