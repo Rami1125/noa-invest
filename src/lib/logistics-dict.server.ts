@@ -1,6 +1,6 @@
 /**
- * מילון_לוגיסט — טעינת קטלוג מלא (A1:Q2620) עם cache + עדכון אדמין
- * כולל: מדד ידע, מוצר חובה-לפני, מוצר מקשר, עדכון מחיר מבוקר
+ * מילון_לוגיסט / מילון_לוגיסטי — טעינת קטלוג מלא ללא הגבלת שורות (A1:Z) עם cache + עדכון אדמין
+ * כולל: מדד ידע, תקן משטח, סיווג פקדונות, מוצר חובה-לפני, מוצר מקשר, עדכון מחיר מבוקר
  */
 import {
   readGoogleSheetBatch,
@@ -9,8 +9,9 @@ import {
 } from "./smart-dispatch/sheets-integration";
 
 const DICT_TAB = "מילון_לוגיסט";
-/** A–P מקוריים + Q לסרטון הדרכה (videoUrl) */
-const RANGE = `'${DICT_TAB}'!A1:Q2620`;
+const DICT_TAB_CANDIDATES = ["מילון_לוגיסט", "מילון_לוגיסטי", "מילון לוגיסט"];
+/** A–Z: כל העמודות והשורות במלוא הגיליון ללא הגבלת 2620 שורות */
+const RANGE_SUFFIX = "A1:Z";
 const CACHE_TTL_MS = 10 * 60 * 1000;
 
 export type LogisticsDictItem = {
@@ -22,6 +23,8 @@ export type LogisticsDictItem = {
   techInfo: string;
   techUrl: string;
   deposit: string;
+  depositCategory?: string;
+  palletStd?: number | null;
   weightKg: number | null;
   warehouse: string;
   driverTruck: string;
@@ -58,9 +61,11 @@ type CacheEntry = { at: number; data: LogisticsDictPayload };
 let memoryCache: CacheEntry | null = null;
 
 const cell = (row: unknown[], i: number): string =>
-  String(row[i] ?? "")
-    .replace(/\u00a0/g, " ")
-    .trim();
+  i >= 0
+    ? String(row[i] ?? "")
+        .replace(/\u00a0/g, " ")
+        .trim()
+    : "";
 
 function parseNumber(raw: string): number | null {
   const t = raw.replace(/[₪,\s]/g, "").replace(",", ".");
@@ -216,12 +221,66 @@ export function computeKnowledgeScore(item: {
   return { score: Math.min(100, score), gaps };
 }
 
-function mapRow(row: unknown[], sheetRow?: number): LogisticsDictItem | null {
+type ExtraColMap = {
+  palletStdCol: number;
+  depositCatCol: number;
+};
+
+function detectExtraCols(headerRow: unknown[]): ExtraColMap {
+  let palletStdCol = -1;
+  let depositCatCol = -1;
+  headerRow.forEach((raw, idx) => {
+    const h = String(raw ?? "").trim();
+    if (!h) return;
+    if (
+      palletStdCol < 0 &&
+      /(?:תקן|כמות|יחידות|יח['׳]?)\s*(?:ב|ל)?משטח|pallet.?std/i.test(h)
+    ) {
+      palletStdCol = idx;
+    }
+    if (
+      depositCatCol < 0 &&
+      /(?:סיווג|קטגוריי?ת|חישוב)\s*פקד|deposit.?cat/i.test(h)
+    ) {
+      depositCatCol = idx;
+    }
+  });
+  return { palletStdCol, depositCatCol };
+}
+
+function inferPalletStd(
+  explicitRaw: string,
+  deposit: string,
+  techInfo: string,
+  keywords: string,
+): number | null {
+  const n = parseNumber(explicitRaw);
+  if (n != null && n > 0) return Math.round(n);
+  const hint = `${deposit} ${techInfo} ${keywords}`;
+  const m = hint.match(/(\d{2,3})\s*(?:יח['׳]?|שקים?|בלוקים?)?\s*(?:ב|ל)משטח/);
+  if (m) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val) && val > 0) return val;
+  }
+  return null;
+}
+
+function mapRow(
+  row: unknown[],
+  sheetRow?: number,
+  extraCols?: ExtraColMap,
+): LogisticsDictItem | null {
   const sku = cell(row, 0);
   if (!sku) return null;
   const slang = parseSlang(cell(row, 4));
   const depositF = cell(row, 5);
   const depositN = cell(row, 13);
+  const deposit = depositF || depositN;
+  const depositCategory =
+    extraCols && extraCols.depositCatCol >= 0 ? cell(row, extraCols.depositCatCol) : "";
+  const palletStdRaw =
+    extraCols && extraCols.palletStdCol >= 0 ? cell(row, extraCols.palletStdCol) : "";
+  const palletStd = inferPalletStd(palletStdRaw, deposit, slang.techInfo, slang.keywords);
   const warehouseH = cell(row, 7);
   const warehouseM = cell(row, 12);
   const colQ = cell(row, 16);
@@ -235,7 +294,9 @@ function mapRow(row: unknown[], sheetRow?: number): LogisticsDictItem | null {
     keywords: slang.keywords,
     techInfo: slang.techInfo,
     techUrl: slang.techUrl,
-    deposit: depositF || depositN,
+    deposit,
+    depositCategory: depositCategory || undefined,
+    palletStd,
     weightKg: parseNumber(cell(row, 6)),
     warehouse: warehouseH || warehouseM,
     driverTruck: cell(row, 8),
@@ -257,25 +318,21 @@ function mapRow(row: unknown[], sheetRow?: number): LogisticsDictItem | null {
   };
 }
 
-async function readViaServiceAccount(): Promise<{ rows: unknown[][]; via: string } | null> {
-  try {
-    const raw = await readGoogleSheetBatch(MASTER_SHEET_ID, RANGE);
-    if (raw && raw.length >= 2) return { rows: raw, via: "service_account" };
-  } catch (e) {
-    console.warn("[logistics-dict] service_account:", e instanceof Error ? e.message : e);
+async function readViaServiceAccount(): Promise<{ rows: unknown[][]; via: string; tabName: string } | null> {
+  for (const tabName of DICT_TAB_CANDIDATES) {
+    try {
+      const raw = await readGoogleSheetBatch(MASTER_SHEET_ID, `'${tabName}'!${RANGE_SUFFIX}`);
+      if (raw && raw.length >= 2) {
+        return { rows: raw, via: "service_account", tabName };
+      }
+    } catch (e) {
+      console.warn(`[logistics-dict] service_account (${tabName}):`, e instanceof Error ? e.message : e);
+    }
   }
   return null;
 }
 
-async function readViaPublicCsv(): Promise<{ rows: unknown[][]; via: string }> {
-  const url =
-    `https://docs.google.com/spreadsheets/d/${MASTER_SHEET_ID}/gviz/tq` +
-    `?tqx=out:csv&sheet=${encodeURIComponent(DICT_TAB)}`;
-  const res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(45_000) });
-  if (!res.ok) throw new Error(`public_csv_http_${res.status}`);
-  const text = await res.text();
-  if (!text.trim() || text.startsWith("<!")) throw new Error("public_csv_html");
-
+function parseCsvRows(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let cur = "";
@@ -304,15 +361,116 @@ async function readViaPublicCsv(): Promise<{ rows: unknown[][]; via: string }> {
     row.push(cur);
     rows.push(row);
   }
-  return { rows, via: "public_csv" };
+  return rows;
 }
 
-function buildPayload(rows: unknown[][], via: string): LogisticsDictPayload {
+async function readViaPublicCsv(): Promise<{ rows: unknown[][]; via: string; tabName: string }> {
+  let lastErr: unknown = null;
+  for (const tabName of DICT_TAB_CANDIDATES) {
+    try {
+      const url =
+        `https://docs.google.com/spreadsheets/d/${MASTER_SHEET_ID}/gviz/tq` +
+        `?tqx=out:csv&sheet=${encodeURIComponent(tabName)}`;
+      const res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(45_000) });
+      if (!res.ok) throw new Error(`public_csv_http_${res.status}`);
+      const text = await res.text();
+      if (!text.trim() || text.startsWith("<!")) throw new Error("public_csv_html");
+      const rows = parseCsvRows(text);
+      if (rows.length >= 2) {
+        return { rows, via: "public_csv", tabName };
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error("public_csv_empty");
+}
+
+async function readViaGasBootstrap(): Promise<LogisticsDictPayload | null> {
+  const gasUrl = (process.env["GAS_URL"] || process.env["VITE_SHEETS_ORDERS_URL"] || "").trim();
+  if (!gasUrl) return null;
+  const token = (process.env["API_TOKEN"] || process.env["GAS_API_TOKEN"] || "").trim();
+  try {
+    const u = new URL(gasUrl);
+    u.searchParams.set("action", "getOrderBootstrapData");
+    if (token) u.searchParams.set("token", token);
+    const res = await fetch(u.toString(), {
+      method: "GET",
+      redirect: "follow",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      signal: AbortSignal.timeout(25_000),
+    });
+    if (!res.ok) return null;
+    const raw = (await res.json()) as {
+      ok?: boolean;
+      data?: { products?: Array<Record<string, unknown>> };
+      products?: Array<Record<string, unknown>>;
+    };
+    const products = raw?.data?.products || raw?.products || [];
+    if (!Array.isArray(products) || !products.length) return null;
+    const items: LogisticsDictItem[] = products
+      .map((p) => {
+        const sku = String(p.sku || "").trim();
+        if (!sku) return null;
+        const keywords = Array.isArray(p.slangKeywords)
+          ? p.slangKeywords.map(String).join(", ")
+          : String(p.keywords || "");
+        const base = {
+          sku,
+          name: String(p.officialName || p.name || sku),
+          category: String(p.category || ""),
+          unit: String(p.unit || ""),
+          keywords,
+          techInfo: "",
+          techUrl: "",
+          deposit: String(p.deposit || ""),
+          palletStd: null,
+          weightKg: typeof p.weightKgPerUnit === "number" ? p.weightKgPerUnit : null,
+          warehouse: String(p.defaultWarehouse || ""),
+          driverTruck: String(p.recommendedDriver || ""),
+          listPrice: null,
+          discountPct: null,
+          netPrice: null,
+          mediaCode: String(p.mediaCode || ""),
+          imageUrl: String(p.imageUrl || ""),
+          videoUrl: "",
+          prerequisiteSkus: [],
+          relatedSkus: [],
+        };
+        const ks = computeKnowledgeScore(base);
+        return { ...base, knowledgeScore: ks.score, knowledgeGaps: ks.gaps };
+      })
+      .filter((x): x is LogisticsDictItem => x !== null);
+    if (!items.length) return null;
+    return {
+      items,
+      total: items.length,
+      withPrice: 0,
+      withImage: items.filter((i) => i.imageUrl).length,
+      withVideo: 0,
+      avgKnowledgeScore: Math.round(items.reduce((s, i) => s + i.knowledgeScore, 0) / items.length),
+      lowKnowledgeCount: items.filter((i) => i.knowledgeScore < 60).length,
+      categories: [],
+      warehouses: [],
+      drivers: [],
+      generatedAt: new Date().toISOString(),
+      source: `GAS · getOrderBootstrapData · ${items.length} שורות`,
+      readVia: "gas_bootstrap",
+    };
+  } catch (e) {
+    console.warn("[logistics-dict] gas_bootstrap failed:", e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
+function buildPayload(rows: unknown[][], via: string, tabName: string): LogisticsDictPayload {
+  const headerRow = rows[0] || [];
+  const extraCols = detectExtraCols(headerRow);
   const dataRows = rows.slice(1);
   const items: LogisticsDictItem[] = [];
   dataRows.forEach((r, idx) => {
     if (!Array.isArray(r)) return;
-    const item = mapRow(r as unknown[], idx + 2);
+    const item = mapRow(r as unknown[], idx + 2, extraCols);
     if (item) items.push(item);
   });
 
@@ -351,7 +509,7 @@ function buildPayload(rows: unknown[][], via: string): LogisticsDictPayload {
     warehouses: [...whMap.entries()].map(([name, count]) => ({ name, count })).sort(sortCount),
     drivers: [...drvMap.entries()].map(([name, count]) => ({ name, count })).sort(sortCount),
     generatedAt: new Date().toISOString(),
-    source: `גיליון · ${DICT_TAB} · A1:Q2620`,
+    source: `גיליון · ${tabName} · ${RANGE_SUFFIX} (${items.length} רשומות)`,
     readVia: via,
   };
 }
@@ -363,31 +521,38 @@ export async function loadLogisticsDict(force = false): Promise<LogisticsDictPay
 
   try {
     const sa = await readViaServiceAccount();
-    const { rows, via } = sa ?? (await readViaPublicCsv());
-    const data = buildPayload(rows, via);
+    const { rows, via, tabName } = sa ?? (await readViaPublicCsv());
+    const data = buildPayload(rows, via, tabName);
     if (data.total > 0) {
       memoryCache = { at: Date.now(), data };
+      return data;
     }
-    return data;
   } catch (e) {
-    console.error("[logistics-dict] load failed:", e instanceof Error ? e.message : e);
-    if (memoryCache?.data) return memoryCache.data;
-    return {
-      items: [],
-      total: 0,
-      withPrice: 0,
-      withImage: 0,
-      withVideo: 0,
-      avgKnowledgeScore: 0,
-      lowKnowledgeCount: 0,
-      categories: [],
-      warehouses: [],
-      drivers: [],
-      generatedAt: new Date().toISOString(),
-      source: "מילון_לוגיסט · שגיאת טעינה",
-      readVia: "error",
-    };
+    console.error("[logistics-dict] primary load failed:", e instanceof Error ? e.message : e);
   }
+
+  const gasData = await readViaGasBootstrap();
+  if (gasData && gasData.total > 0) {
+    memoryCache = { at: Date.now(), data: gasData };
+    return gasData;
+  }
+
+  if (memoryCache?.data) return memoryCache.data;
+  return {
+    items: [],
+    total: 0,
+    withPrice: 0,
+    withImage: 0,
+    withVideo: 0,
+    avgKnowledgeScore: 0,
+    lowKnowledgeCount: 0,
+    categories: [],
+    warehouses: [],
+    drivers: [],
+    generatedAt: new Date().toISOString(),
+    source: "מילון_לוגיסט · שגיאת טעינה",
+    readVia: "error",
+  };
 }
 
 export type LogisticsDictUpdateInput = {

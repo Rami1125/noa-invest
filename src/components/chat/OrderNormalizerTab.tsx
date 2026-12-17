@@ -14,12 +14,15 @@ import {
   Send,
   Sparkles,
   Trash2,
+  Truck,
   UserCheck,
+  Warehouse,
   XCircle,
 } from "lucide-react";
 import { getLogisticsDictFn, type LogisticsDictItem } from "@/lib/logistics-dict.functions";
 import {
   normalizeOrderWithNoaFn,
+  type CloseSuggestion,
   type NormalizeOrderResult,
   type TrainingRule,
 } from "@/lib/order-normalizer.functions";
@@ -210,6 +213,28 @@ export function OrderNormalizerTab({
     setRuleSearch("");
   };
 
+  const approveCloseSuggestion = (
+    slang: string,
+    suggestion: CloseSuggestion,
+    sourceMessage: string,
+  ) => {
+    const cleanSlang = slang.trim();
+    if (!cleanSlang) return;
+    const newRule: TrainingRule = {
+      id: `tr-${Date.now()}`,
+      slang: cleanSlang,
+      sku: suggestion.sku,
+      note: `${suggestion.officialName} (אושר מהצעה קרובה)`,
+    };
+    const next = [
+      newRule,
+      ...rules.filter((r) => normalizeHebrew(r.slang) !== normalizeHebrew(cleanSlang)),
+    ];
+    setRules(next);
+    saveTrainingRules(next);
+    void runNormalize(sourceMessage, next);
+  };
+
   const removeRule = (id: string) => {
     const next = rules.filter((r) => r.id !== id);
     setRules(next);
@@ -229,8 +254,10 @@ export function OrderNormalizerTab({
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
           <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-semibold text-emerald-300">
             <BookOpen className="h-3.5 w-3.5" />
-            מילון_לוגיסט:{" "}
-            {isFetchingDict && !dictItems.length ? "טוען…" : `${dictItems.length} מק״טים`}
+            מילון_לוגיסט מלא:{" "}
+            {isFetchingDict && !dictItems.length
+              ? "טוען…"
+              : `${dictItems.length} מק״טים · ${dictPayload?.categories?.length ?? 0} קטגוריות`}
           </span>
           <span className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-slate-300">
             <Package className="h-3.5 w-3.5 text-sky-400" />
@@ -381,11 +408,11 @@ export function OrderNormalizerTab({
                           : "מילון_לוגיסט דטרמיניסטי"}
                       </span>
                       <span className="text-xs text-slate-400">
-                        {turn.result.summary.matchedCount}/{turn.result.summary.totalLines} אומתו במילון
+                        {turn.result.summary.matchedCount}/{turn.result.summary.totalLines} אומתו במילון ({turn.result.dictTotalItems} רשומות · {turn.result.dictCategoriesCount} קטגוריות)
                       </span>
                       {turn.result.summary.notFoundCount > 0 ? (
                         <span className="rounded-lg bg-rose-500/20 px-2 py-0.5 text-xs font-bold text-rose-300">
-                          {turn.result.summary.notFoundCount} לא נמצא
+                          {turn.result.summary.notFoundCount} ❌ לא נמצא
                         </span>
                       ) : (
                         <span className="rounded-lg bg-emerald-500/20 px-2 py-0.5 text-xs font-bold text-emerald-300">
@@ -451,6 +478,11 @@ export function OrderNormalizerTab({
                             {turn.result.customerProfile.primaryProfile}
                           </span>
                         ) : null}
+                        {turn.result.customerProfile.depositExempt ? (
+                          <span className="rounded-md border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-200">
+                            פטור פקדונות
+                          </span>
+                        ) : null}
                       </div>
                       <div className="text-xs text-slate-400">
                         {turn.result.customerProfile.historyNotesCount > 0
@@ -463,6 +495,9 @@ export function OrderNormalizerTab({
                     </div>
                     <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
                       {turn.result.customerProfile.adaptationNote}
+                      {turn.result.customerProfile.depositExemptReason
+                        ? ` (${turn.result.customerProfile.depositExemptReason})`
+                        : ""}
                     </p>
                   </div>
 
@@ -479,6 +514,7 @@ export function OrderNormalizerTab({
                           <th className="px-3 py-2 font-semibold">קטגוריה</th>
                           <th className="px-3 py-2 font-semibold">משקל</th>
                           <th className="px-3 py-2 font-semibold">פקדון</th>
+                          <th className="px-3 py-2 font-semibold">מחסן / נהג</th>
                           <th className="px-3 py-2 font-semibold">אימון</th>
                         </tr>
                       </thead>
@@ -504,9 +540,43 @@ export function OrderNormalizerTab({
                               </td>
                               <td className="px-3 py-2">
                                 {isMissing ? (
-                                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 font-bold text-rose-200">
-                                    <XCircle className="h-3.5 w-3.5 shrink-0" />
-                                    לא נמצא
+                                  <div className="space-y-1.5">
+                                    <div className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 font-bold text-rose-200">
+                                      <XCircle className="h-3.5 w-3.5 shrink-0" />
+                                      לא נמצא
+                                    </div>
+                                    {line.closeSuggestions?.length > 0 ? (
+                                      <div className="rounded-lg border border-amber-400/25 bg-amber-950/30 p-2">
+                                        <div className="mb-1 text-[11px] font-bold text-amber-200">
+                                          הצעות קרובות מהמילון לאישור ראמי:
+                                        </div>
+                                        <div className="space-y-1">
+                                          {line.closeSuggestions.map((s) => (
+                                            <div
+                                              key={s.sku}
+                                              className="flex flex-wrap items-center justify-between gap-2 rounded bg-black/30 px-2 py-1 text-[11px]"
+                                            >
+                                              <div className="text-slate-200">
+                                                <span className="font-mono font-bold text-amber-300">{s.sku}</span>
+                                                {" · "}
+                                                <span>{s.officialName}</span>
+                                                {" · "}
+                                                <span className="text-slate-400">יח׳ במילון: {s.unit}</span>
+                                              </div>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  approveCloseSuggestion(line.originalName, s, turn.message)
+                                                }
+                                                className="rounded border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-200 hover:bg-emerald-500/25"
+                                              >
+                                                אשר התאמה
+                                              </button>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    ) : null}
                                   </div>
                                 ) : (
                                   <div className="flex items-center gap-1.5 font-semibold text-emerald-200">
@@ -529,7 +599,26 @@ export function OrderNormalizerTab({
                                     ? `${line.unitWeightKg} ק״ג/יח׳`
                                     : "—"}
                               </td>
-                              <td className="px-3 py-2 text-slate-300">{line.deposit}</td>
+                              <td className="px-3 py-2 text-slate-300">
+                                {line.depositCode ? (
+                                  <div>
+                                    <span className="font-mono font-bold text-white">
+                                      {line.depositCode} × {line.depositUnits}
+                                    </span>
+                                    <div className="text-[10px] text-slate-400">
+                                      {line.depositRuleNote}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  line.deposit
+                                )}
+                              </td>
+                              <td className="px-3 py-2 text-slate-300">
+                                <div>{line.warehouse || "—"}</div>
+                                {line.driverTruck && line.driverTruck !== "—" ? (
+                                  <div className="text-[10px] text-slate-400">{line.driverTruck}</div>
+                                ) : null}
+                              </td>
                               <td className="px-3 py-2">
                                 <button
                                   type="button"
@@ -554,7 +643,7 @@ export function OrderNormalizerTab({
                   {turn.result.coherenceFlags.length > 0 && (
                     <div className="space-y-1.5">
                       <div className="text-xs font-bold text-slate-300">
-                        הצלבת היגיון מוצרים (דגלים לראמי / הערות סבירות):
+                        הצלבת היגיון מוצרים ופרופיל (דגלי בדיקה לראמי):
                       </div>
                       <div className="grid gap-1.5 sm:grid-cols-2">
                         {turn.result.coherenceFlags.map((f, idx) => (
@@ -582,29 +671,57 @@ export function OrderNormalizerTab({
                     </div>
                   )}
 
-                  {/* סיכום משקל ופקדונות */}
-                  <div className="flex flex-wrap items-center gap-3 rounded-xl bg-black/30 px-3 py-2 text-xs text-slate-300">
-                    <span>
-                      משקל כולל משוער:{" "}
-                      <strong className="text-white">
-                        {turn.result.summary.totalWeightKg} ק״ג
-                      </strong>
-                    </span>
-                    <span>·</span>
-                    <span>
-                      אומדן פקדונות — בלות 60002:{" "}
-                      <strong className="text-white">
-                        {turn.result.summary.depositsEstimate.bags60002}
-                      </strong>
-                      , משטחי סבן 60060:{" "}
-                      <strong className="text-white">
-                        {turn.result.summary.depositsEstimate.pallets60060}
-                      </strong>
-                      , בלוקים 60006:{" "}
-                      <strong className="text-white">
-                        {turn.result.summary.depositsEstimate.blocks60006}
-                      </strong>
-                    </span>
+                  {/* סיכום משקלים, פקדונות, מחסן מוצא ונהג/משאית */}
+                  <div className="grid gap-2 rounded-xl bg-black/30 p-3 text-xs text-slate-300 sm:grid-cols-3">
+                    <div>
+                      <div className="text-[11px] text-slate-400">משקל מאומת (פריטים עם משקל במילון)</div>
+                      <div className="mt-0.5 font-mono text-sm font-bold text-white">
+                        {turn.result.summary.totalWeightKg} ק״ג ({turn.result.summary.totalWeightTons} טון)
+                      </div>
+                      {turn.result.summary.missingWeightLines > 0 ? (
+                        <div className="text-[10px] text-amber-300">
+                          ל-{turn.result.summary.missingWeightLines} שורות מאומתות חסר משקל במילון
+                        </div>
+                      ) : null}
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-400">
+                        פקדונות לפי סיווג המילון{turn.result.summary.depositsEstimate.exempt ? " (פטור ללקוח)" : ""}
+                      </div>
+                      <div className="mt-0.5 text-xs text-slate-200">
+                        בלות 60002:{" "}
+                        <strong className="text-white">{turn.result.summary.depositsEstimate.bags60002}</strong>
+                        {" · "}
+                        סבן 60060:{" "}
+                        <strong className="text-white">{turn.result.summary.depositsEstimate.pallets60060}</strong>
+                        {" · "}
+                        בלוקים 60006:{" "}
+                        <strong className="text-white">{turn.result.summary.depositsEstimate.blocks60006}</strong>
+                        {" · "}
+                        חביות 60004:{" "}
+                        <strong className="text-white">{turn.result.summary.depositsEstimate.drums60004}</strong>
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-400">מחסן מוצא · נהג ומשאית מומלצת</div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-2 font-semibold text-white">
+                        <span className="inline-flex items-center gap-1">
+                          <Warehouse className="h-3.5 w-3.5 text-sky-400" />
+                          {turn.result.summary.recommendedWarehouse}
+                        </span>
+                        <span>·</span>
+                        <span className="inline-flex items-center gap-1">
+                          <Truck className="h-3.5 w-3.5 text-emerald-400" />
+                          {turn.result.summary.recommendedDriver} ({turn.result.summary.recommendedTruck})
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-slate-400">{turn.result.summary.truckReason}</div>
+                    </div>
+                  </div>
+
+                  {/* שאלת אישור קצרה לפני המשך טיפול */}
+                  <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/20 px-3 py-2 text-xs font-semibold text-emerald-200">
+                    {turn.result.confirmationQuestion}
                   </div>
                 </div>
               </div>

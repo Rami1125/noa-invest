@@ -1,6 +1,7 @@
 /**
- * נרמול ואימון הזמנות חופשיות מול מילון_לוגיסט + פרופיל לקוח + הצלבת היגיון
+ * נרמול ואימון הזמנות חופשיות מול מלוא מילון_לוגיסט / מילון_לוגיסטי + פרופיל לקוח + הצלבת היגיון
  * משתמש בחיבורים הקיימים: loadLogisticsDict, realDeps.loadNotes, loadCustomerIndex/History, geminiRequest.
+ * ללא הגבלת 33 פריטים וללא גרירת פריטים מהיסטוריית הצ'אט.
  */
 import { createServerFn } from "@tanstack/react-start";
 import { geminiRequest, realDeps, resolveGeminiApiKeys } from "./ai.functions";
@@ -11,6 +12,7 @@ import {
   type CustomerSummary,
 } from "./customer-history.server";
 import { normalizeHebrew } from "./new-order/hebrew-normalize";
+import { AGGREGATE_BALE_SKUS, WEIGHT_LIMITS } from "./new-order/types";
 
 export type CustomerProfileKind =
   | "קבלן שלד"
@@ -34,6 +36,20 @@ export type NormalizeOrderInput = {
   useAi?: boolean;
 };
 
+export type CloseSuggestion = {
+  sku: string;
+  officialName: string;
+  category: string;
+  unit: string;
+  warehouse: string;
+  driverTruck: string;
+  weightKg: number | null;
+  deposit: string;
+  reason: string;
+};
+
+export type DepositCodeStrict = "60002" | "60060" | "60006" | "60004" | "";
+
 export type NormalizedOrderLine = {
   lineIndex: number;
   rawLine: string;
@@ -42,16 +58,21 @@ export type NormalizedOrderLine = {
   requestedUnit: string;
   status: "matched" | "not_found";
   sku: string | null;
-  officialName: string; // "לא נמצא" כאשר status === "not_found"
+  officialName: string; // "❌ לא נמצא" כאשר status === "not_found"
   category: string;
   dictUnit: string;
   unitWeightKg: number | null;
   totalWeightKg: number | null;
   deposit: string;
+  depositCode: DepositCodeStrict;
+  depositUnits: number;
+  depositRuleNote: string;
   warehouse: string;
+  driverTruck: string;
   matchSource: "training_rule" | "exact_sku" | "dict_exact" | "dict_slang" | "ai_verified" | "not_found";
   note?: string;
   isComplementary?: boolean;
+  closeSuggestions: CloseSuggestion[];
 };
 
 export type CoherenceFlag = {
@@ -69,6 +90,8 @@ export type DetectedCustomerProfile = {
   isFixedSite: boolean;
   fixedSiteAddress: string | null;
   preferredDriver: string | null;
+  depositExempt: boolean;
+  depositExemptReason: string | null;
   historyNotesCount: number;
   topHistoricalCategories: string[];
   adaptationNote: string;
@@ -77,6 +100,7 @@ export type DetectedCustomerProfile = {
 export type NormalizeOrderResult = {
   engine: "gemini_plus_dict" | "dict_only";
   dictTotalItems: number;
+  dictCategoriesCount: number;
   dictSource: string;
   customerProfile: DetectedCustomerProfile;
   lines: NormalizedOrderLine[];
@@ -86,16 +110,35 @@ export type NormalizeOrderResult = {
     matchedCount: number;
     notFoundCount: number;
     totalWeightKg: number;
+    totalWeightTons: number;
+    missingWeightLines: number;
+    recommendedWarehouse: string;
+    recommendedDriver: string;
+    recommendedTruck: string;
+    truckReason: string;
     depositsEstimate: {
       bags60002: number;
       pallets60060: number;
       blocks60006: number;
+      drums60004: number;
+      exempt: boolean;
     };
   };
+  confirmationQuestion: string;
   formattedText: string;
 };
 
 type Rec = Record<string, unknown>;
+
+const BIG_BAG_60002_SKUS = new Set<string>([
+  ...AGGREGATE_BALE_SKUS.map(String),
+  "11501",
+  "11506",
+  "11511",
+  "11540",
+  "11551",
+  "11570",
+]);
 
 const HEBREW_QTY_WORDS: Record<string, number> = {
   אחד: 1,
@@ -127,31 +170,43 @@ const UNIT_WORDS = [
   "שק גד",
   "שק גדול",
   "שקים",
+  "שקי",
   "שק",
   "בלות",
   "בלה",
   "משטחים",
+  "משטחי",
   "משטח",
   "יחידות",
   "יחידה",
   "יח'",
   "יח׳",
   "יח",
+  "לוחות",
+  "לוח",
   "דליים",
+  "דליי",
   "דלי",
   "פחים",
+  "פחי",
   "פח",
+  "חביות",
+  "חבית",
   "גלילים",
+  "גלילי",
   "גליל",
   "חבילות",
+  "חבילת",
   "חבילה",
   "קרטונים",
   "קרטון",
   "מטרים",
   "מטר",
   "מ'",
+  "מ׳",
   "טון",
   "ק\"ג",
+  "ק״ג",
   "קג",
   "ליטר",
 ];
@@ -160,13 +215,98 @@ const COMPLEMENTARY_RE =
   /נייר טואלט|קפה|נס קפה|סוכר|תה|כוסות|מים מינרלים|בקבוקי מים|שקיות אשפה|כפפות|סבון|מגבונים/;
 
 const SKELETON_RE =
-  /מלט|בטון|ברזל|חול|סומסום|כוכר|בלוק|קלקר|רשת|חצץ|אגרגט|כלונס|קורה|טפסנות|60002|60006/;
+  /מלט|בטון|ברזל|חול|סומסום|שומשום|כוכר|בלוק|קלקר|רשת|חצץ|אגרגט|כלונס|קורה|טפסנות|60002|60006/;
 
 const FINISH_RE =
   /גבס|ניצב|מסלול|פרופיל|דבק|קרמיקה|רובה|צבע|שליכט|שפכטל|פריימר|סיקה|איטום|זפת|פוליאוריטן|טיח גבס|בורג|דיבל|שיש|גרניט/;
 
 const GREETING_NOISE_RE =
   /^(אהלן|שלום|היי|בוקר טוב|צהריים טובים|ערב טוב|תודה|בבקשה|אחי|ראמי|הראל|נועה|להזמין|הזמנה|דחוף|למחר|להיום|לשעה|בבוקר|בצהריים|אחרי צהריים|לאתר|לכתובת)\b/;
+
+type UnitFamily =
+  | "big_bag"
+  | "sack"
+  | "pallet"
+  | "unit"
+  | "bucket"
+  | "drum"
+  | "roll"
+  | "pack"
+  | "meter"
+  | "weight"
+  | "liter"
+  | "unknown";
+
+function unitFamilyOf(rawUnit: string): UnitFamily {
+  const u = normalizeHebrew(rawUnit);
+  if (!u) return "unknown";
+  if (/שק\s*גד|בל(?:ה|ות)/.test(u)) return "big_bag";
+  if (/שק(?:י|ים)?/.test(u)) return "sack";
+  if (/משטח(?:י|ים)?/.test(u)) return "pallet";
+  if (/חבית|חביות/.test(u)) return "drum";
+  if (/גליל(?:י|ים)?/.test(u)) return "roll";
+  if (/דלי(?:י|ים)?|פח(?:י|ים)?|מיכל|גלון/.test(u)) return "bucket";
+  if (/חביל(?:ה|ות|ת)|קרטון(?:ים)?|אריז(?:ה|ות)|מארז/.test(u)) return "pack";
+  if (/מטר(?:ים)?|^מ$/.test(u)) return "meter";
+  if (/טון|קג|קילוגרם/.test(u)) return "weight";
+  if (/ליטר/.test(u)) return "liter";
+  if (/יח(?:ידה|ידות)?|לוח(?:ות)?|בלוק(?:ים)?|מוט|צינור/.test(u)) return "unit";
+  return "unknown";
+}
+
+function areUnitsCompatible(
+  requestedUnit: string,
+  item: LogisticsDictItem,
+): { ok: boolean; reason?: string } {
+  const reqTrim = requestedUnit.trim();
+  if (!reqTrim) return { ok: true };
+
+  const dictUnitTrim = (item.unit || "").trim();
+  if (!dictUnitTrim) return { ok: true };
+
+  const reqFam = unitFamilyOf(reqTrim);
+  const dictFam = unitFamilyOf(dictUnitTrim);
+
+  if (reqFam === "unknown" || dictFam === "unknown") {
+    const nReq = normalizeHebrew(reqTrim);
+    const nDict = normalizeHebrew(dictUnitTrim);
+    return nDict.includes(nReq) || nReq.includes(nDict)
+      ? { ok: true }
+      : {
+          ok: false,
+          reason: `יחידת המידה המבוקשת («${reqTrim}») אינה תואמת ליחידה במילון («${dictUnitTrim}») ללא אישור מפורש`,
+        };
+  }
+
+  if (reqFam === dictFam) return { ok: true };
+
+  // בלה / שק גדול תואם ל-60002 או שמילות המפתח מציינות בלה
+  if (
+    reqFam === "big_bag" &&
+    (item.deposit.includes("60002") ||
+      BIG_BAG_60002_SKUS.has(item.sku) ||
+      /שק\s*גד|בל(?:ה|ות)/.test(normalizeHebrew(`${item.name} ${item.keywords}`)))
+  ) {
+    return { ok: true };
+  }
+
+  // חבית תואם 60004
+  if (
+    reqFam === "drum" &&
+    (item.deposit.includes("60004") || /חבית/.test(normalizeHebrew(`${item.name} ${item.keywords}`)))
+  ) {
+    return { ok: true };
+  }
+
+  // כרטיס מילון הוא "יח'" ובשטח הזמינו בלוח/בלוק (נחשב "unit"), אבל לא גליל/פח/מטר/טון/משטח
+  if (reqFam === "unit" && dictFam === "unit") return { ok: true };
+
+  // דלי מול פח זהים באותה משפחה ("bucket"), אך גליל מול שק/פח מול שק/מטר מול יחידה/משטח מול שק אינם מאושרים אוטומטית
+  return {
+    ok: false,
+    reason: `יחידת המידה בהודעה («${reqTrim}») אינה תואמת ליחידה במילון («${dictUnitTrim}») ואין אישור מפורש`,
+  };
+}
 
 function tokenize(s: string): string[] {
   return normalizeHebrew(s)
@@ -179,13 +319,19 @@ function tokenize(s: string): string[] {
 const SLANG_ALIASES: Array<[RegExp, string[]]> = [
   [/מלט\s*שחור|מלט\s*רגיל/, ["מלט אפור", "מלט"]],
   [/בלה|בלות/, ["שק גדול", "שק גד"]],
-  [/קלקר/, ["לוחות קלקר", "פוליסטירן"]],
+  [/סומסום|שומשום/, ["סומסום", "שומשום", "חצץ"]],
+  [/קלקר/, ["לוחות קלקר", "פוליסטירן", "קל קר"]],
   [/איטונג/, ["בלוק איטונג", "בלוק"]],
   [/גבס\s*ירוק/, ["גבס עמיד מים", "לוח גבס ירוק"]],
   [/גבס\s*אדום|גבס\s*ורוד/, ["גבס חסין אש", "לוח גבס"]],
 ];
 
-function scoreCandidate(phrase: string, requestedUnit: string, item: LogisticsDictItem, profileKind: CustomerProfileKind): number {
+function scoreCandidate(
+  phrase: string,
+  requestedUnit: string,
+  item: LogisticsDictItem,
+  profileKind: CustomerProfileKind,
+): number {
   const normPhrase = normalizeHebrew(phrase);
   if (!normPhrase) return 0;
 
@@ -196,13 +342,13 @@ function scoreCandidate(phrase: string, requestedUnit: string, item: LogisticsDi
   const normCat = normalizeHebrew(item.category || "");
   const combined = `${normName} ${normKeywords}`.trim();
 
-  if (normName === normPhrase) return 160;
+  if (normName === normPhrase) return 165;
   if (normKeywords) {
     const kwList = item.keywords
       .split(/[,;|/]+/)
       .map((k) => normalizeHebrew(k))
       .filter(Boolean);
-    if (kwList.some((k) => k === normPhrase)) return 150;
+    if (kwList.some((k) => k === normPhrase)) return 155;
   }
 
   let s = 0;
@@ -216,8 +362,8 @@ function scoreCandidate(phrase: string, requestedUnit: string, item: LogisticsDi
   const numTokens = tokens.filter((t) => /^\d+$/.test(t));
   for (const nt of numTokens) {
     const re = new RegExp(`(^|\\D)${nt}(\\D|$)`);
-    if (re.test(normName) || re.test(normKeywords)) s += 26;
-    else s -= 28; // מניעת בלבול בין מידה 20 למידה 10 או 50 מול 70
+    if (re.test(normName) || re.test(normKeywords)) s += 28;
+    else s -= 30;
   }
 
   let hits = 0;
@@ -233,7 +379,6 @@ function scoreCandidate(phrase: string, requestedUnit: string, item: LogisticsDi
     }
   }
 
-  // בדיקת סלנג מוכר רק אם עדיין מתאים לשם/מילות המפתח בפועל
   for (const [re, expansions] of SLANG_ALIASES) {
     if (re.test(normPhrase)) {
       for (const exp of expansions) {
@@ -244,12 +389,11 @@ function scoreCandidate(phrase: string, requestedUnit: string, item: LogisticsDi
 
   if (hits === 0) return 0;
 
-  // בונוס קטן להתאמת יחידה או פרופיל (מבלי לאלץ התאמה כשאין חפיפת מילים)
-  const normUnit = normalizeHebrew(requestedUnit);
-  const normDictUnit = normalizeHebrew(item.unit || "");
-  if (normUnit && normDictUnit && (normDictUnit.includes(normUnit) || normUnit.includes(normDictUnit))) {
-    s += 10;
+  if (requestedUnit.trim()) {
+    const uChk = areUnitsCompatible(requestedUnit, item);
+    s += uChk.ok ? 12 : -15;
   }
+
   if (profileKind === "קבלן שלד" && SKELETON_RE.test(item.name + " " + item.category)) s += 6;
   if (profileKind === "קבלן גמר" && FINISH_RE.test(item.name + " " + item.category)) s += 6;
 
@@ -265,46 +409,130 @@ function findCandidates(
   requestedUnit: string,
   items: LogisticsDictItem[],
   profileKind: CustomerProfileKind,
-  limit = 6,
+  limit = 15,
+  minScore = 24,
 ): Array<{ item: LogisticsDictItem; score: number }> {
   const scored: Array<{ item: LogisticsDictItem; score: number }> = [];
   for (const it of items) {
     const sc = scoreCandidate(phrase, requestedUnit, it, profileKind);
-    if (sc >= 28) scored.push({ item: it, score: sc });
+    if (sc >= minScore) scored.push({ item: it, score: sc });
   }
   scored.sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name, "he"));
   return scored.slice(0, limit);
 }
 
-/** בדיקת אימות קשיחה: מוודא שהמוצר מהמילון באמת תואם לטקסט המקורי (חוסם ניחושים) */
-function isVerifiedMatch(phrase: string, item: LogisticsDictItem): boolean {
-  if (item.sku === phrase.trim()) return true;
+/** בדיקת אימות קשיחה: מוודא שהמוצר + המפרט + היחידה מהמילון תואמים לטקסט המקורי (חוסם ניחושים) */
+function verifyStrictMatch(
+  phrase: string,
+  requestedUnit: string,
+  item: LogisticsDictItem,
+): { ok: boolean; failReason?: string } {
+  if (item.sku === phrase.trim()) {
+    const u = areUnitsCompatible(requestedUnit, item);
+    return u.ok ? { ok: true } : { ok: false, failReason: u.reason };
+  }
+
   const tokens = tokenize(phrase);
-  if (!tokens.length) return false;
+  if (!tokens.length) return { ok: false, failReason: "חסרים מונחים לזיהוי מוצר" };
   const target = normalizeHebrew(`${item.name} ${item.keywords} ${item.sku}`);
   const nonNumTokens = tokens.filter((t) => !/^\d+$/.test(t));
   const numTokens = tokens.filter((t) => /^\d+$/.test(t));
 
-  // אם יש מספר מידה בטקסט (כמו 20 / 50 / 70), חובה שיופיע בפריט המילון
   for (const nt of numTokens) {
     const re = new RegExp(`(^|\\D)${nt}(\\D|$)`);
-    if (!re.test(target)) return false;
+    if (!re.test(target)) {
+      return { ok: false, failReason: `המידה/מפרט «${nt}» אינה מופיעה בכרטיס הפריט במילון` };
+    }
   }
 
-  // חובה שלפחות מילה משמעותית אחת מהשם המקורי תופיע בשם/מילות מפתח של הפריט במילון
   const hits = nonNumTokens.filter((t) => target.includes(t));
-  if (nonNumTokens.length === 0) return numTokens.length > 0 && target.includes(numTokens[0]!);
-  if (hits.length === 0) {
-    // בדיקת כינויי סלנג מפורשים
+  let lexicalOk = false;
+  if (nonNumTokens.length === 0) {
+    lexicalOk = numTokens.length > 0 && target.includes(numTokens[0]!);
+  } else if (hits.length > 0) {
+    // אם בביטוי יש 2+ מילות תוכן (למשל "יריעה מיוחדת כחולה"), לא מספיק פגיעה אקראית במילה אחת חלשה
+    lexicalOk = nonNumTokens.length >= 3 ? hits.length >= 2 : true;
+  } else {
     const np = normalizeHebrew(phrase);
     for (const [re, expansions] of SLANG_ALIASES) {
       if (re.test(np) && expansions.some((e) => target.includes(normalizeHebrew(e)))) {
-        return true;
+        lexicalOk = true;
+        break;
       }
     }
-    return false;
   }
-  return true;
+
+  if (!lexicalOk) {
+    return { ok: false, failReason: "אין התאמה מאומתת בשם או בסלנג במילון הלוגיסטי" };
+  }
+
+  const unitCheck = areUnitsCompatible(requestedUnit, item);
+  if (!unitCheck.ok) {
+    return { ok: false, failReason: unitCheck.reason };
+  }
+
+  return { ok: true };
+}
+
+function buildCloseSuggestions(
+  phrase: string,
+  requestedUnit: string,
+  items: LogisticsDictItem[],
+  profileKind: CustomerProfileKind,
+  extraCandidate?: { item: LogisticsDictItem; reason: string } | null,
+): CloseSuggestion[] {
+  const seen = new Set<string>();
+  const out: CloseSuggestion[] = [];
+
+  if (extraCandidate) {
+    seen.add(extraCandidate.item.sku);
+    out.push({
+      sku: extraCandidate.item.sku,
+      officialName: extraCandidate.item.name,
+      category: extraCandidate.item.category || "—",
+      unit: extraCandidate.item.unit || "—",
+      warehouse: extraCandidate.item.warehouse || "—",
+      driverTruck: extraCandidate.item.driverTruck || "—",
+      weightKg: extraCandidate.item.weightKg,
+      deposit: extraCandidate.item.deposit || "ללא",
+      reason: extraCandidate.reason,
+    });
+  }
+
+  // מחפשים בכל המילון כדי להציג עד 4 הצעות קרובות לאישור ראמי
+  const cands = findCandidates(phrase, "", items, profileKind, 5, 22);
+  for (const c of cands) {
+    if (seen.has(c.item.sku)) continue;
+    seen.add(c.item.sku);
+    const uCheck = areUnitsCompatible(requestedUnit, c.item);
+    out.push({
+      sku: c.item.sku,
+      officialName: c.item.name,
+      category: c.item.category || "—",
+      unit: c.item.unit || "—",
+      warehouse: c.item.warehouse || "—",
+      driverTruck: c.item.driverTruck || "—",
+      weightKg: c.item.weightKg,
+      deposit: c.item.deposit || "ללא",
+      reason: uCheck.ok
+        ? "אפשרות קרובה במילון — לאישור ראמי"
+        : uCheck.reason || "התאמה חלקית במילון — יחידה שונה",
+    });
+    if (out.length >= 4) break;
+  }
+
+  return out;
+}
+
+function normalizeUnitLabel(u: string): string {
+  const t = u.trim();
+  if (/^שקי$/.test(t)) return "שק";
+  if (/^משטחי$/.test(t)) return "משטח";
+  if (/^דליי$/.test(t)) return "דלי";
+  if (/^פחי$/.test(t)) return "פח";
+  if (/^גלילי$/.test(t)) return "גליל";
+  if (/^חבילת$/.test(t)) return "חבילה";
+  return t;
 }
 
 function deterministicSplitMessage(message: string): Array<{
@@ -345,19 +573,16 @@ function deterministicSplitMessage(message: string): Array<{
     let quantity: number | null = null;
     let requestedUnit = "";
 
-    // כמות מספרית בהתחלה: "30 שקי מלט" / "5 בלות חול"
     let m = work.match(/^(\d+(?:[.,]\d+)?)\s+(.+)$/);
     if (m) {
       quantity = Number(m[1]!.replace(",", "."));
       work = m[2]!.trim();
     } else {
-      // כמות מספרית בסוף: "מלט שחור 30"
       m = work.match(/^(.+?)\s+(\d+(?:[.,]\d+)?)$/);
       if (m && !/^(10|15|20|25|50|70|100)$/.test(m[2]!)) {
         quantity = Number(m[2]!.replace(",", "."));
         work = m[1]!.trim();
       } else {
-        // כמות במילים: "שני דליים דבק" / "חצי בלה חול"
         const wm = work.match(/^([^\s]+)\s+(.+)$/);
         if (wm && HEBREW_QTY_WORDS[wm[1]!] != null) {
           quantity = HEBREW_QTY_WORDS[wm[1]!]!;
@@ -366,13 +591,12 @@ function deterministicSplitMessage(message: string): Array<{
       }
     }
 
-    // חילוץ יחידת מידה בתחילת שם המוצר (למשל "בלות חול" -> יחידה "בלה", שם "חול")
     for (const u of UNIT_WORDS) {
       const escaped = u.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const reStart = new RegExp(`^${escaped}(?:\\s+של)?\\s+(.+)$`, "i");
       const um = work.match(reStart);
       if (um) {
-        requestedUnit = u;
+        requestedUnit = normalizeUnitLabel(u);
         work = um[1]!.trim();
         break;
       }
@@ -389,6 +613,94 @@ function deterministicSplitMessage(message: string): Array<{
   return parsed;
 }
 
+function classifyLineDeposit(
+  item: LogisticsDictItem,
+  quantity: number | null,
+  depositExempt: boolean,
+): {
+  depositCode: DepositCodeStrict;
+  depositUnits: number;
+  depositRuleNote: string;
+} {
+  const qty = quantity != null && quantity > 0 ? quantity : 0;
+  const depText = `${item.deposit || ""} ${item.depositCategory || ""}`.trim();
+  const unitNorm = normalizeHebrew(item.unit || "");
+  const nameAndCat = `${item.name} ${item.category} ${item.keywords}`;
+
+  let depositCode: DepositCodeStrict = "";
+  let rawUnits = 0;
+  let ruleNote = "ללא פקדון במילון";
+
+  // 1. בלה / שק גדול (60002) — יחס 1:1
+  if (
+    depText.includes("60002") ||
+    BIG_BAG_60002_SKUS.has(item.sku) ||
+    /שק\s*גד|בלה|בלות/.test(`${depText} ${unitNorm}`)
+  ) {
+    depositCode = "60002";
+    rawUnits = Math.ceil(qty);
+    ruleNote = `בלה / שק גדול 60002 (1:1${BIG_BAG_60002_SKUS.has(item.sku) ? " · מק״ט אגרגט" : ""})`;
+  }
+  // 2. משטח בלוקים (60006) — תקן 75 / 100 / 150 יח' למשטח לפי מק"ט/מילון
+  else if (
+    depText.includes("60006") ||
+    (/בלוק/.test(depText) && /משטח/.test(depText))
+  ) {
+    depositCode = "60006";
+    if (/משטח/.test(unitNorm)) {
+      rawUnits = Math.ceil(qty);
+      ruleNote = "משטח בלוקים 60006 (1:1 לפי משטח במילון)";
+    } else {
+      let std = item.palletStd && item.palletStd > 0 ? item.palletStd : 75;
+      if (!item.palletStd) {
+        if (/(?:\b7\b|\b10\b|10\s*ס|7\s*ס)/.test(nameAndCat)) std = 150;
+        else if (/(?:\b12\b|\b15\b|15\s*ס|איטונג)/.test(nameAndCat)) std = 100;
+        else std = 75;
+      }
+      rawUnits = qty > 0 ? Math.ceil(qty / std) : 0;
+      ruleNote = `משטח בלוקים 60006 (תקן ${std} יח׳ למשטח)`;
+    }
+  }
+  // 3. משטח סבן (60060) — לפי תקן המשטח במילון (ברירת מחדל 40 שקים למשטח, עיגול כלפי מעלה)
+  else if (
+    depText.includes("60060") ||
+    /משטח\s*סבן/.test(depText)
+  ) {
+    depositCode = "60060";
+    if (/משטח/.test(unitNorm)) {
+      rawUnits = Math.ceil(qty);
+      ruleNote = "משטח סבן 60060 (1:1 לפי משטח במילון)";
+    } else {
+      const std = item.palletStd && item.palletStd > 0 ? item.palletStd : 40;
+      rawUnits = qty > 0 ? Math.ceil(qty / std) : 0;
+      ruleNote = `משטח סבן 60060 (תקן ${std} למשטח · עיגול מעלה)`;
+    }
+  }
+  // 4. חבית (60004)
+  else if (
+    depText.includes("60004") ||
+    /חבית/.test(`${depText} ${unitNorm}`)
+  ) {
+    depositCode = "60004";
+    rawUnits = Math.ceil(qty);
+    ruleNote = "חבית 60004 (1:1 לפי סיווג במילון)";
+  }
+
+  if (depositCode && depositExempt) {
+    return {
+      depositCode,
+      depositUnits: 0,
+      depositRuleNote: `${ruleNote} · פטור פקדונות ללקוח (0 חיוב במקום ${rawUnits})`,
+    };
+  }
+
+  return {
+    depositCode,
+    depositUnits: rawUnits,
+    depositRuleNote: ruleNote,
+  };
+}
+
 async function resolveCustomerProfile(params: {
   message: string;
   customerNo?: string;
@@ -402,8 +714,10 @@ async function resolveCustomerProfile(params: {
     indexCustomers = [];
   }
 
-  // איחוד רשימת לקוחות גם מהערות GAS החיות (למקרה שאין Service Account)
-  const customerMap = new Map<string, { customerNo: string; name: string; address: string; preferredDriver: string }>();
+  const customerMap = new Map<
+    string,
+    { customerNo: string; name: string; address: string; preferredDriver: string }
+  >();
   for (const c of indexCustomers) {
     customerMap.set(c.customerNo, {
       customerNo: c.customerNo,
@@ -454,7 +768,6 @@ async function resolveCustomerProfile(params: {
       detectionSource = "explicit";
     }
   } else {
-    // זיהוי אוטומטי מתוך הודעת ההזמנה: מס' לקוח / שם לקוח / כתובת אתר קבועה
     const msgNorm = normalizeHebrew(params.message);
     const idCandidates = params.message.match(/\b\d{4,8}\b/g) || [];
     for (const id of idCandidates) {
@@ -490,15 +803,22 @@ async function resolveCustomerProfile(params: {
       isFixedSite: false,
       fixedSiteAddress: null,
       preferredDriver: null,
+      depositExempt: false,
+      depositExemptReason: null,
       historyNotesCount: 0,
       topHistoricalCategories: [],
       adaptationNote:
-        "לא צוין לקוח מזוהה בהודעה — הפירוק מתבצע מול המילון הלוגיסטי באופן כללי. בחרו לקוח או כללו שם/מספר בהודעה להתאמת פרופיל.",
+        "לא צוין לקוח מזוהה בהודעה — הפירוק מתבצע מול מלוא מילון_לוגיסט באופן כללי. בחרו לקוח או כללו שם/מספר להתאמת פרופיל ופטור פקדונות.",
     };
   }
 
-  // איסוף היסטוריה מכל המקורות (Sheet SA + GAS live notes)
-  const historyRows: Array<{ address: string; items: string; deposits: string; crane: string; driver: string }> = [];
+  const historyRows: Array<{
+    address: string;
+    items: string;
+    deposits: string;
+    crane: string;
+    driver: string;
+  }> = [];
 
   if (matchedNo && /^\d{3,10}$/.test(matchedNo)) {
     try {
@@ -533,9 +853,10 @@ async function resolveCustomerProfile(params: {
     }
   }
 
-  // סיווג פרופיל לפי היסטוריה + תוכן ההודעה
   let skeletonScore = 0;
   let finishScore = 0;
+  let exemptHits = 0;
+  let nonExemptDepositHits = 0;
   const addrCount = new Map<string, number>();
   const driverCount = new Map<string, number>();
   const catHints = new Set<string>();
@@ -551,6 +872,11 @@ async function resolveCustomerProfile(params: {
       finishScore += 2;
       catHints.add("גמר / גבס / דבקים / איטום");
     }
+    if (/פטור\s*(?:מ?פקד|פקדונות)?/.test(row.deposits) && !/\d{2,}/.test(row.deposits)) {
+      exemptHits += 1;
+    } else if (/60002|60060|60006|60004/.test(row.deposits)) {
+      nonExemptDepositHits += 1;
+    }
     if (row.address) {
       const aKey = row.address.replace(/\s+/g, " ").trim();
       addrCount.set(aKey, (addrCount.get(aKey) || 0) + 1);
@@ -563,6 +889,11 @@ async function resolveCustomerProfile(params: {
   const msgBlob = params.message;
   if (SKELETON_RE.test(msgBlob)) skeletonScore += 1;
   if (FINISH_RE.test(msgBlob)) finishScore += 1;
+
+  const depositExempt = exemptHits > 0 && exemptHits >= nonExemptDepositHits;
+  const depositExemptReason = depositExempt
+    ? `נמצא «פטור» בפקדונות ב-${exemptHits} תעודות עבר של הלקוח`
+    : null;
 
   const sortedAddrs = [...addrCount.entries()].sort((a, b) => b[1] - a[1]);
   const topAddr = sortedAddrs[0];
@@ -587,11 +918,12 @@ async function resolveCustomerProfile(params: {
       profileTags.push(primaryProfile);
     }
   } else {
-    primaryProfile = skeletonScore > 1 || finishScore > 1
-      ? skeletonScore >= finishScore
-        ? "קבלן שלד"
-        : "קבלן גמר"
-      : "לקוח פרטי";
+    primaryProfile =
+      skeletonScore > 1 || finishScore > 1
+        ? skeletonScore >= finishScore
+          ? "קבלן שלד"
+          : "קבלן גמר"
+        : "לקוח פרטי";
     profileTags.push(primaryProfile);
   }
 
@@ -602,7 +934,7 @@ async function resolveCustomerProfile(params: {
   let adaptationNote = "";
   if (primaryProfile === "קבלן שלד") {
     adaptationNote =
-      `פרופיל «קבלן שלד» (${historyRows.length} תעודות היסטוריות): מונחים קצרים כמו "בלה"/"שק"/"בלוק" מותאמים להקשר שלד, פקדונות 60002/60060/60006 ופריקת מנוף.` +
+      `פרופיל «קבלן שלד» (${historyRows.length} תעודות היסטוריות): מונחי שלד, בלות 60002, משטחי סבן 60060, בלוקים 60006 וניתוב מנוף.` +
       (isFixedSite && fixedSiteAddress ? ` אתר קבוע: ${fixedSiteAddress}.` : "");
   } else if (primaryProfile === "קבלן גמר") {
     adaptationNote =
@@ -612,7 +944,7 @@ async function resolveCustomerProfile(params: {
     adaptationNote = `פרופיל «אתר קבוע» (${fixedSiteAddress || "כתובת חוזרת"}, ${historyRows.length} תעודות): בדיקת עקביות מול אספקות קודמות לאתר.`;
   } else {
     adaptationNote =
-      `פרופיל «לקוח פרטי» (${historyRows.length} תעודות): הקפדה על יחידות מידה ברורות, הימנעות מקיצורי סלנג לא מפורשים והדגשת פריטים הדורשים בירור.`;
+      `פרופיל «לקוח פרטי» (${historyRows.length} תעודות): הקפדה על יחידות מידה מפורשות, ללא המרת סלנג אוטומטית.`;
   }
 
   return {
@@ -624,6 +956,8 @@ async function resolveCustomerProfile(params: {
     isFixedSite,
     fixedSiteAddress,
     preferredDriver,
+    depositExempt,
+    depositExemptReason,
     historyNotesCount: historyRows.length,
     topHistoricalCategories: [...catHints],
     adaptationNote,
@@ -633,40 +967,51 @@ async function resolveCustomerProfile(params: {
 function buildCoherenceFlags(
   lines: NormalizedOrderLine[],
   profile: DetectedCustomerProfile,
+  totalWeightKg: number,
+  recommendedTruck: string,
 ): CoherenceFlag[] {
   const flags: CoherenceFlag[] = [];
 
-  // 1. פריטים שלא נמצאו במילון
   const notFound = lines.filter((l) => l.status === "not_found");
   if (notFound.length > 0) {
     flags.push({
       severity: "check",
-      title: `${notFound.length} פריטים סומנו "לא נמצא" במילון הלוגיסטי`,
-      detail: `לא נוחש מק״ט חלופי: ${notFound.map((x) => `«${x.rawLine}»`).join(", ")}. נדרש אימות מול הלקוח/קומקס.`,
+      title: `${notFound.length} שורות סומנו «❌ לא נמצא» במילון הלוגיסטי`,
+      detail: `לא בוצעה החלפה או ניחוש מק״ט: ${notFound.map((x) => `«${x.rawLine}»`).join(", ")}. מוצגות הצעות קרובות נפרדות לאישור ראמי.`,
     });
   }
 
-  // 2. פריטים משלימים נקודתיים (קפה/סוכר/נייר טואלט) vs כמות חריגה
   for (const l of lines) {
+    const qty = l.quantity ?? 1;
     if (COMPLEMENTARY_RE.test(l.rawLine) || COMPLEMENTARY_RE.test(l.officialName)) {
-      const qty = l.quantity ?? 1;
       if (qty > 20) {
         flags.push({
           severity: "check",
-          title: `כמות חריגה לפריט משלים (${l.originalName})`,
-          detail: `הוזמנו ${qty} יח׳ של «${l.originalName}» בתוך הזמנת חומרי בניין — לוודא שלא מדובר בטעות הקלדה.`,
+          title: `כמות חריגה לפריט צריכה/מזון (${l.originalName})`,
+          detail: `הוזמנו ${qty} יח׳ של «${l.originalName}» בהזמנת חומרי בניין — לוודא שלא מדובר בטעות.`,
         });
-      } else {
+      } else if (l.status === "not_found") {
         flags.push({
           severity: "info",
-          title: `פריט משלים נקודתי: ${l.originalName}`,
-          detail: "קפה / סוכר / נייר טואלט / ציוד שוטף לאתר — סביר בהזמנה, לא חריגה.",
+          title: `פריט משלים מחוץ למילון: ${l.originalName}`,
+          detail: "קפה / סוכר / נייר טואלט לאתר — סומן כלא נמצא במילון, סביר נקודתית כפריט לואי.",
         });
       }
+    } else if (l.status === "matched" && qty >= 300 && !/בלוק/.test(l.officialName)) {
+      flags.push({
+        severity: "check",
+        title: `כמות חריגה לבדיקה (${l.officialName})`,
+        detail: `הוזמנו ${qty} ${l.dictUnit} — מומלץ לאמת כמות לפני סגירת הזמנה.`,
+      });
+    } else if (l.status === "matched" && qty >= 1500 && /בלוק/.test(l.officialName)) {
+      flags.push({
+        severity: "check",
+        title: `כמות בלוקים גבוהה (${qty} יח׳)`,
+        detail: `כ-${Math.ceil(qty / 75)} משטחים — לבדוק פיצול הובלות.`,
+      });
     }
   }
 
-  // 3. הצלבת מידות פרופילי גבס (50 / 70 / 100)
   const matchedNames = lines
     .filter((l) => l.status === "matched")
     .map((l) => `${l.officialName} ${l.rawLine}`);
@@ -677,40 +1022,125 @@ function buildCoherenceFlags(
   if ((hasStud50 && hasTrack70 && !hasTrack50) || (hasStud70 && hasTrack50 && !hasTrack70)) {
     flags.push({
       severity: "check",
-      title: "אי־התאמה במידות פרופילי גבס (ניצב מול מסלול)",
-      detail: "מופיע שילוב של רוחב 50 עם 70 באותה הזמנה — כדאי לוודא מול הקבלן שלא התערבבו מידות.",
+      title: "סתירת מידות בפרופילי גבס (ניצב מול מסלול)",
+      detail: "שילוב של רוחב 50 מ״מ מול 70 מ״מ באותה הזמנה — לוודא מול הלקוח.",
     });
   }
 
-  // 4. בדיקת הלימה מול פרופיל הלקוח
-  const hasSkeleton = lines.some((l) => SKELETON_RE.test(`${l.officialName} ${l.category} ${l.rawLine}`));
-  const hasFinish = lines.some((l) => FINISH_RE.test(`${l.officialName} ${l.category} ${l.rawLine}`));
+  const hasSkeleton = lines.some(
+    (l) => l.status === "matched" && SKELETON_RE.test(`${l.officialName} ${l.category} ${l.rawLine}`),
+  );
+  const hasFinish = lines.some(
+    (l) => l.status === "matched" && FINISH_RE.test(`${l.officialName} ${l.category} ${l.rawLine}`),
+  );
   if (profile.primaryProfile === "קבלן שלד" && hasFinish && !hasSkeleton) {
     flags.push({
       severity: "check",
-      title: "סטייה מפרופיל הלקוח (קבלן שלד → פריטי גמר)",
-      detail: "הלקוח מסווג כקבלן שלד בהיסטוריה, אך ההזמנה כולה פריטי גמר — לוודא שיוך לאתר/לקוח הנכון.",
+      title: "סתירה מול פרופיל הלקוח (קבלן שלד → גמר)",
+      detail: "הלקוח מסווג כקבלן שלד בהיסטוריה, אך ההזמנה כולה פריטי גמר — לוודא שיוך אתר.",
     });
   }
   if (profile.primaryProfile === "קבלן גמר" && hasSkeleton && !hasFinish) {
     flags.push({
       severity: "check",
-      title: "סטייה מפרופיל הלקוח (קבלן גמר → פריטי שלד)",
-      detail: "הלקוח מסווג כקבלן גמר בהיסטוריה, אך ההזמנה מכילה חומרי שלד — כדאי לאשר.",
+      title: "סתירה מול פרופיל הלקוח (קבלן גמר → שלד)",
+      detail: "הלקוח מסווג כקבלן גמר, אך ההזמנה מכילה חומרי שלד — כדאי לאשר.",
     });
   }
 
-  // 5. אזהרת משקל כולל למשאית
-  const totalKg = lines.reduce((s, l) => s + (l.totalWeightKg ?? 0), 0);
-  if (totalKg >= 12_000) {
+  const missingW = lines.filter((l) => l.status === "matched" && l.unitWeightKg == null);
+  if (missingW.length > 0) {
+    flags.push({
+      severity: "info",
+      title: `${missingW.length} פריטים מאומתים חסרי משקל במילון`,
+      detail: `לא נכללו בחישוב הטונאז׳ הכולל: ${missingW.map((x) => x.sku).join(", ")}.`,
+    });
+  }
+
+  if (totalWeightKg > WEIGHT_LIMITS.hakhmatKg) {
     flags.push({
       severity: "check",
-      title: `משקל כולל גבוה (${(totalKg / 1000).toFixed(1)} טון)`,
-      detail: "מעל 12 טון — לבדוק התאמת משאית מנוף / חלוקה לשתי הובלות.",
+      title: `עומס משקל חורג מתקרת מנוף (${(totalWeightKg / 1000).toFixed(2)} טון)`,
+      detail: `מעל תקרה מבצעית של ${WEIGHT_LIMITS.hakhmatTons} טון (${recommendedTruck}) — לבדוק פיצול לשתי הובלות.`,
     });
   }
 
   return flags;
+}
+
+function resolveOrderDispatch(
+  matchedLines: NormalizedOrderLine[],
+  totalWeightKg: number,
+  preferredCustomerDriver: string | null,
+): {
+  warehouse: string;
+  driver: string;
+  truck: string;
+  reason: string;
+} {
+  // מחסן מוצא ברירת מחדל לפי המילון (משוקלל כמויות)
+  const whScores = new Map<string, number>();
+  const drvScores = new Map<string, number>();
+  let hasBaleOrCrane = false;
+
+  for (const l of matchedLines) {
+    const qty = Math.max(1, l.quantity ?? 1);
+    if (l.warehouse && l.warehouse !== "—") {
+      whScores.set(l.warehouse, (whScores.get(l.warehouse) || 0) + qty);
+    }
+    if (l.driverTruck && l.driverTruck !== "—") {
+      drvScores.set(l.driverTruck, (drvScores.get(l.driverTruck) || 0) + qty);
+    }
+    if (
+      l.depositCode === "60002" ||
+      (l.sku && BIG_BAG_60002_SKUS.has(l.sku)) ||
+      /חכמת|מנוף|הנפה/.test(`${l.driverTruck} ${l.officialName}`)
+    ) {
+      hasBaleOrCrane = true;
+    }
+  }
+
+  const warehouse =
+    [...whScores.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "החרש 10";
+
+  if (hasBaleOrCrane) {
+    return {
+      warehouse,
+      driver: "חכמת",
+      truck: "משאית מנוף",
+      reason: "בלות 60002 / שיוך מנוף במילון (אסור פלטה)",
+    };
+  }
+
+  if (totalWeightKg > WEIGHT_LIMITS.aliKg) {
+    return {
+      warehouse,
+      driver: "חכמת",
+      truck: "משאית מנוף",
+      reason: `משקל כולל ${(totalWeightKg / 1000).toFixed(2)} ט׳ מעל תקרת פלטה (${WEIGHT_LIMITS.aliTons} ט׳)`,
+    };
+  }
+
+  const dictTopDriver = [...drvScores.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "";
+  const chosenRaw = dictTopDriver || preferredCustomerDriver || "עלי";
+
+  if (/חכמת|מנוף/.test(chosenRaw)) {
+    return {
+      warehouse,
+      driver: "חכמת",
+      truck: "משאית מנוף",
+      reason: dictTopDriver ? "שיוך ברירת מחדל במילון הלוגיסטי" : "היסטוריית לקוח",
+    };
+  }
+
+  return {
+    warehouse,
+    driver: "עלי",
+    truck: "משאית פלטה",
+    reason: dictTopDriver
+      ? `שיוך ברירת מחדל במילון (${dictTopDriver})`
+      : "בתוך תקרת פלטה (עד 4.46 ט׳)",
+  };
 }
 
 export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
@@ -726,6 +1156,7 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
     } satisfies NormalizeOrderInput;
   })
   .handler(async ({ data }): Promise<NormalizeOrderResult> => {
+    // טעינת מלוא המילון הלוגיסטי (כל הרשומות והקטגוריות) ללא כל מדגם חלקי או גרירת צ'אט
     const [dict, notes] = await Promise.all([
       loadLogisticsDict(false),
       realDeps.loadNotes().catch(() => [] as Rec[]),
@@ -745,7 +1176,7 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
       notes,
     });
 
-    // שלב 1: פיצול בסיסי ומועמדים מתוך מילון_לוגיסט בלבד
+    // שלב 1: פיצול דטרמיניסטי וחיפוש מועמדים מול כל שורות המילון הלוגיסטי
     let rawSegments = deterministicSplitMessage(data.message);
     if (!rawSegments.length) {
       rawSegments = [
@@ -764,12 +1195,13 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
         seg.requestedUnit,
         dict.items,
         customerProfile.primaryProfile,
-        6,
+        15,
+        22,
       );
       return { ...seg, candidates: cands };
     });
 
-    // שלב 2: Gemini לפירוק/דיוק סלנג קבלנים + הצלבת היגיון (רק מתוך מועמדי מילון_לוגיסט!)
+    // שלב 2: Gemini לפירוק/דיוק סלנג קבלנים מול מלוא המועמדים מכל הקטגוריות (ללא ניחושים וללא היסטוריית צ'אט)
     let engine: NormalizeOrderResult["engine"] = "dict_only";
     type AiLineOut = {
       lineIndex: number;
@@ -791,12 +1223,18 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
     if (data.useAi && resolveGeminiApiKeys().length > 0) {
       try {
         const promptPayload = {
+          catalogCoverage: {
+            totalItemsInDictionary: dict.total,
+            categoriesCount: dict.categories.length,
+            source: dict.source,
+          },
           customerProfile: {
             name: customerProfile.customerName,
             no: customerProfile.customerNo,
             primaryProfile: customerProfile.primaryProfile,
             tags: customerProfile.profileTags,
             fixedSite: customerProfile.fixedSiteAddress,
+            depositExempt: customerProfile.depositExempt,
           },
           rawMessage: data.message,
           trainingRules: (data.trainingRules || []).map((r) => ({
@@ -818,17 +1256,21 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
               keywords: c.item.keywords,
               weightKg: c.item.weightKg,
               deposit: c.item.deposit,
+              palletStd: c.item.palletStd ?? null,
+              warehouse: c.item.warehouse,
+              driverTruck: c.item.driverTruck,
             })),
           })),
         };
 
-        const sys = `את נועה AI במצב אימון ונרמול הזמנות של ח. סבן חומרי בניין.
-משימתך בלבד:
-1. לפרק את הודעת ההזמנה לשורות פריטים (כמות, יחידת מידה, שם מקורי) ולהתאים כל שורה למק״ט מתוך dictionaryCandidates בלבד (שהגיעו ישירות מטאב מילון_לוגיסט).
-2. כלל "לא נמצא" קשיח: אם אף מועמד ב-dictionaryCandidates לא תואם בוודאות את המוצר שביקש הלקוח — אסור לנחש, אסור לעגל למידה אחרת ואסור להחליף במק״ט דומה. חובה להחזיר status: "not_found" ו-sku: null.
-3. הצלבת היגיון מוצרים: בדקי סבירות בין הפריטים בהזמנה. פריטים משלימים קטנים כמו נייר טואלט, קפה או סוכר סבירים כפריט נקודתי לאתר (סמני isComplementary: true והערה רגועה), אך שילוב חריג או סותר ידליק דגל קצר תחת coherenceFlags (severity: "check").
-4. התאימי הערות קריאה קצרות לפרופיל הלקוח (${customerProfile.primaryProfile}).
-החזירי JSON תקני בלבד לפי המבנה:
+        const sys = `את נועה AI של ח. סבן חומרי בניין.
+מולך נטען מלוא המילון הלוגיסטי (${dict.total} פריטים ב-${dict.categories.length} קטגוריות — ללא מדגם חלקי וללא היסטוריית צ'אט קודמת).
+כללים קשיחים:
+1. פרשי רק את הודעת ההזמנה הנוכחית לשורות (כמות, יחידת מידה מקורית, שם מקורי).
+2. התאימי מק״ט אך ורק מתוך dictionaryCandidates שהגיעו מהמילון.
+3. כלל "❌ לא נמצא" קשיח: אם מוצר לא קיים, או שהמפרט / המידה / יחידת המידה בהודעה אינם תואמים לפריט במילון ואין אישור מפורש ב-trainingRules — אל תנחשי ואל תחליפי אוטומטית במק״ט אחר. החזירי status: "not_found" ו-sku: null.
+4. בדקי סבירות והתאמה לפרופיל הלקוח (${customerProfile.primaryProfile}) והדליקי דגלים קצרים תחת coherenceFlags (severity: "check" | "info").
+החזירי JSON תקני בלבד:
 {
   "lines": [{ "lineIndex": 0, "rawLine": "...", "originalName": "...", "quantity": 10, "requestedUnit": "שק", "status": "matched" | "not_found", "sku": "10002" | null, "note": "...", "isComplementary": false }],
   "coherenceFlags": [{ "severity": "check" | "info", "title": "...", "detail": "..." }]
@@ -859,7 +1301,7 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
       }
     }
 
-    // שלב 3: אימות קשיח בקוד והידרציה ממילון_לוגיסט
+    // שלב 3: אימות קשיח בקוד + מניעת ניחושי יחידות + הידרציה מלאה
     const finalLines: NormalizedOrderLine[] = [];
     const sourceSegments =
       aiResult?.lines?.length && aiResult.lines.length >= segmentCandidates.length
@@ -880,11 +1322,13 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
         typeof seg.quantity === "number" && Number.isFinite(seg.quantity)
           ? seg.quantity
           : (pre?.quantity ?? null);
-      const requestedUnit = String(seg.requestedUnit || pre?.requestedUnit || "").trim();
+      const requestedUnit = normalizeUnitLabel(
+        String(seg.requestedUnit || pre?.requestedUnit || "").trim(),
+      );
       const isComplementary =
         Boolean((seg as AiLineOut).isComplementary) || COMPLEMENTARY_RE.test(originalName);
 
-      // בדיקת כלל אימון ידני (בעדיפות ראשונה!)
+      // 1) כלל אימון/אישור מפורש של ראמי
       const ruleHit =
         rulesBySlang.get(normalizeHebrew(originalName)) ||
         rulesBySlang.get(normalizeHebrew(rawLine));
@@ -899,16 +1343,21 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
             requestedUnit,
             status: "not_found",
             sku: null,
-            officialName: "לא נמצא",
+            officialName: "❌ לא נמצא",
             category: "—",
             dictUnit: "—",
             unitWeightKg: null,
             totalWeightKg: null,
             deposit: "—",
+            depositCode: "",
+            depositUnits: 0,
+            depositRuleNote: "סומן «לא נמצא» באישור ראמי",
             warehouse: "—",
+            driverTruck: "—",
             matchSource: "training_rule",
             note: ruleHit.note || "סומן 'לא נמצא' בכלל אימון",
             isComplementary,
+            closeSuggestions: [],
           });
           return;
         }
@@ -918,6 +1367,7 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
             dictItem.weightKg != null && quantity != null
               ? Math.round(dictItem.weightKg * quantity * 100) / 100
               : null;
+          const dep = classifyLineDeposit(dictItem, quantity, customerProfile.depositExempt);
           finalLines.push({
             lineIndex: idx,
             rawLine,
@@ -932,48 +1382,70 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
             unitWeightKg: dictItem.weightKg,
             totalWeightKg,
             deposit: dictItem.deposit || "ללא",
+            depositCode: dep.depositCode,
+            depositUnits: dep.depositUnits,
+            depositRuleNote: dep.depositRuleNote,
             warehouse: dictItem.warehouse || "—",
+            driverTruck: dictItem.driverTruck || "—",
             matchSource: "training_rule",
-            note: ruleHit.note || "התאמה לפי כלל אימון",
+            note: ruleHit.note || "אושר לפי כלל אימון של ראמי",
             isComplementary,
+            closeSuggestions: [],
           });
           return;
         }
       }
 
-      // בדיקת בחירת AI או בחירה דטרמיניסטית קשיחה
+      // 2) התאמה מאומתת ממילון_לוגיסט (Gemini או דטרמיניסטית) עם אימות מפרט + יחידה קשיח
       const aiSku = (seg as AiLineOut).sku ? String((seg as AiLineOut).sku).trim() : null;
       const aiStatus = (seg as AiLineOut).status;
 
       let chosenItem: LogisticsDictItem | null = null;
       let matchSource: NormalizedOrderLine["matchSource"] = "not_found";
+      let rejectedCandidate: { item: LogisticsDictItem; reason: string } | null = null;
 
       if (engine === "gemini_plus_dict" && aiStatus !== "not_found" && aiSku) {
         const candidate = dictBySku.get(aiSku);
-        if (candidate && isVerifiedMatch(originalName, candidate)) {
-          chosenItem = candidate;
-          matchSource = candidate.sku === originalName ? "exact_sku" : "ai_verified";
+        if (candidate) {
+          const chk = verifyStrictMatch(originalName, requestedUnit, candidate);
+          if (chk.ok) {
+            chosenItem = candidate;
+            matchSource = candidate.sku === originalName ? "exact_sku" : "ai_verified";
+          } else {
+            rejectedCandidate = { item: candidate, reason: chk.failReason || "לא מאומת" };
+          }
         }
       }
 
-      if (!chosenItem && engine === "dict_only") {
+      if (!chosenItem && (engine === "dict_only" || (aiStatus !== "not_found" && !rejectedCandidate))) {
         const cands =
           pre?.candidates ??
-          findCandidates(originalName, requestedUnit, dict.items, customerProfile.primaryProfile, 3);
+          findCandidates(originalName, requestedUnit, dict.items, customerProfile.primaryProfile, 6, 22);
         const top = cands[0];
-        if (top && top.score >= 70 && isVerifiedMatch(originalName, top.item)) {
-          chosenItem = top.item;
-          matchSource =
-            top.score >= 190
-              ? "exact_sku"
-              : top.score >= 145
-                ? "dict_exact"
-                : "dict_slang";
+        if (top && top.score >= 70) {
+          const chk = verifyStrictMatch(originalName, requestedUnit, top.item);
+          if (chk.ok) {
+            chosenItem = top.item;
+            matchSource =
+              top.score >= 190
+                ? "exact_sku"
+                : top.score >= 145
+                  ? "dict_exact"
+                  : "dict_slang";
+          } else {
+            rejectedCandidate = { item: top.item, reason: chk.failReason || "לא מאומת" };
+          }
         }
       }
 
       if (!chosenItem) {
-        // כלל "לא נמצא" קשיח — ללא ניחוש וללא החלפה במק"ט אחר
+        const closeSuggestions = buildCloseSuggestions(
+          originalName,
+          requestedUnit,
+          dict.items,
+          customerProfile.primaryProfile,
+          rejectedCandidate,
+        );
         finalLines.push({
           lineIndex: idx,
           rawLine,
@@ -982,16 +1454,23 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
           requestedUnit,
           status: "not_found",
           sku: null,
-          officialName: "לא נמצא",
+          officialName: "❌ לא נמצא",
           category: "—",
           dictUnit: "—",
           unitWeightKg: null,
           totalWeightKg: null,
           deposit: "—",
+          depositCode: "",
+          depositUnits: 0,
+          depositRuleNote: "—",
           warehouse: "—",
+          driverTruck: "—",
           matchSource: "not_found",
-          note: "לא נמצא או לא מאומת במילון_לוגיסט",
+          note:
+            rejectedCandidate?.reason ||
+            "לא נמצא או לא מאומת במילון הלוגיסטי — ללא ניחוש",
           isComplementary,
+          closeSuggestions,
         });
         return;
       }
@@ -1000,6 +1479,7 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
         chosenItem.weightKg != null && quantity != null
           ? Math.round(chosenItem.weightKg * quantity * 100) / 100
           : null;
+      const dep = classifyLineDeposit(chosenItem, quantity, customerProfile.depositExempt);
 
       finalLines.push({
         lineIndex: idx,
@@ -1015,15 +1495,53 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
         unitWeightKg: chosenItem.weightKg,
         totalWeightKg,
         deposit: chosenItem.deposit || "ללא",
+        depositCode: dep.depositCode,
+        depositUnits: dep.depositUnits,
+        depositRuleNote: dep.depositRuleNote,
         warehouse: chosenItem.warehouse || "—",
+        driverTruck: chosenItem.driverTruck || "—",
         matchSource,
         note: (seg as AiLineOut).note,
         isComplementary,
+        closeSuggestions: [],
       });
     });
 
-    // שלב 4: הצלבת היגיון מוצרים (קוד + תוספת AI ללא כפילויות)
-    const deterministicFlags = buildCoherenceFlags(finalLines, customerProfile);
+    // שלב 4: סיכום משקלים, פקדונות, מחסן מוצא, נהג ומשאית (רק ממאומתים!)
+    let totalWeightKg = 0;
+    let missingWeightLines = 0;
+    let bags60002 = 0;
+    let pallets60060 = 0;
+    let blocks60006 = 0;
+    let drums60004 = 0;
+
+    const matchedLines = finalLines.filter((l) => l.status === "matched");
+    for (const l of matchedLines) {
+      if (l.totalWeightKg != null) totalWeightKg += l.totalWeightKg;
+      else missingWeightLines += 1;
+
+      if (l.depositCode === "60002") bags60002 += l.depositUnits;
+      else if (l.depositCode === "60060") pallets60060 += l.depositUnits;
+      else if (l.depositCode === "60006") blocks60006 += l.depositUnits;
+      else if (l.depositCode === "60004") drums60004 += l.depositUnits;
+    }
+
+    const totalWeightKgRounded = Math.round(totalWeightKg * 100) / 100;
+    const totalWeightTons = Math.round((totalWeightKgRounded / 1000) * 1000) / 1000;
+
+    const dispatch = resolveOrderDispatch(
+      matchedLines,
+      totalWeightKgRounded,
+      customerProfile.preferredDriver,
+    );
+
+    // שלב 5: הצלבת היגיון מוצרים ופרופיל
+    const deterministicFlags = buildCoherenceFlags(
+      finalLines,
+      customerProfile,
+      totalWeightKgRounded,
+      dispatch.truck,
+    );
     const seenTitles = new Set(deterministicFlags.map((f) => f.title));
     const mergedFlags = [...deterministicFlags];
     for (const af of aiResult?.coherenceFlags || []) {
@@ -1038,61 +1556,62 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
       }
     }
 
-    // שלב 5: סיכום כמויות, משקלים ופקדונות
-    let totalWeightKg = 0;
-    let bags60002 = 0;
-    let cementSacks = 0;
-    let blocks = 0;
-
-    for (const l of finalLines) {
-      if (l.totalWeightKg != null) totalWeightKg += l.totalWeightKg;
-      if (l.status !== "matched" || !l.quantity) continue;
-      const qty = Math.max(0, l.quantity);
-      if (l.deposit.includes("60002") || /שק גד|בלה/.test(l.dictUnit)) {
-        bags60002 += qty;
-      }
-      if (l.sku === "10002" || /מלט|דבק|טיח/.test(l.officialName)) {
-        cementSacks += qty;
-      }
-      if (/בלוק/.test(l.officialName)) {
-        blocks += qty;
-      }
-    }
-
-    const matchedCount = finalLines.filter((l) => l.status === "matched").length;
+    const matchedCount = matchedLines.length;
     const notFoundCount = finalLines.length - matchedCount;
     const depositsEstimate = {
       bags60002,
-      pallets60060: Math.ceil(cementSacks / 40),
-      blocks60006: Math.ceil(blocks / 75),
+      pallets60060,
+      blocks60006,
+      drums60004,
+      exempt: customerProfile.depositExempt,
     };
 
+    const confirmationQuestion =
+      notFoundCount > 0 || mergedFlags.some((f) => f.severity === "check")
+        ? "האם לאשר את השורות המאומתות, לבחור מק״ט מההצעות הקרובות עבור שורות «❌ לא נמצא» ולהמשיך לטיפול בהזמנה?"
+        : "כל הפריטים, המשקלים והפקדונות אומתו מול מילון_לוגיסט — האם לאשר להמשך סידור והפקה?";
+
     const headerCust = customerProfile.customerName
-      ? `${customerProfile.customerName}${customerProfile.customerNo ? ` (#${customerProfile.customerNo})` : ""} — ${customerProfile.profileTags.join(" · ")}`
+      ? `${customerProfile.customerName}${customerProfile.customerNo ? ` (#${customerProfile.customerNo})` : ""} — ${customerProfile.profileTags.join(" · ")}${customerProfile.depositExempt ? " · פטור פקדונות" : ""}`
       : "לקוח לא זוהה";
 
     const linesText = finalLines
-      .map((l, i) =>
-        l.status === "matched"
-          ? `${i + 1}. [✓] ${l.sku} | ${l.officialName} | ${l.quantity ?? "?"} ${l.dictUnit} | מקור: "${l.rawLine}"`
-          : `${i + 1}. [לא נמצא] מקור: "${l.rawLine}"`,
-      )
+      .map((l, i) => {
+        if (l.status === "matched") {
+          const w = l.totalWeightKg != null ? `${l.totalWeightKg} ק״ג` : "משקל חסר";
+          const d = l.depositCode ? `פקדון ${l.depositCode}: ${l.depositUnits}` : "ללא פקדון";
+          return `${i + 1}. [✓] ${l.sku} | ${l.officialName} (${l.category}) | ${l.quantity ?? "?"} ${l.dictUnit} | ${w} | ${d} | מחסן: ${l.warehouse} | מקור: "${l.rawLine}"`;
+        }
+        const sugg = l.closeSuggestions.length
+          ? ` | הצעות קרובות: ${l.closeSuggestions.map((s) => `${s.sku} ${s.officialName} (${s.unit})`).join(" / ")}`
+          : "";
+        return `${i + 1}. [❌ לא נמצא] מקור: "${l.rawLine}" (${l.note || "לא מאומת במילון"})${sugg}`;
+      })
       .join("\n");
 
     const flagsText = mergedFlags.length
       ? `\n\nהצלבת היגיון:\n${mergedFlags.map((f) => `• [${f.severity === "check" ? "בדיקה" : "מידע"}] ${f.title}: ${f.detail}`).join("\n")}`
       : "";
 
+    const depSummaryText = depositsEstimate.exempt
+      ? "פטור פקדונות ללקוח (0 חיוב)"
+      : `בלות 60002: ${bags60002} | משטחי סבן 60060: ${pallets60060} | משטחי בלוקים 60006: ${blocks60006} | חביות 60004: ${drums60004}`;
+
     const formattedText =
+      `מילון לוגיסטי פעיל: ${dict.total} רשומות ב-${dict.categories.length} קטגוריות\n` +
       `פרופיל לקוח: ${headerCust}\n` +
-      `שורות (${matchedCount} מאומתות / ${notFoundCount} לא נמצא):\n` +
-      `${linesText}` +
-      `\nמשקל משוער: ${Math.round(totalWeightKg)} ק״ג` +
-      flagsText;
+      `שורות (${matchedCount} מאומתות / ${notFoundCount} ❌ לא נמצא):\n` +
+      `${linesText}\n\n` +
+      `משקל מאומת: ${totalWeightKgRounded} ק״ג (${totalWeightTons} טון)\n` +
+      `פקדונות: ${depSummaryText}\n` +
+      `שיוך מומלץ: מחסן מוצא ${dispatch.warehouse} · נהג ${dispatch.driver} (${dispatch.truck}) — ${dispatch.reason}` +
+      flagsText +
+      `\n\n${confirmationQuestion}`;
 
     return {
       engine,
       dictTotalItems: dict.total,
+      dictCategoriesCount: dict.categories.length,
       dictSource: dict.source,
       customerProfile,
       lines: finalLines,
@@ -1101,9 +1620,16 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
         totalLines: finalLines.length,
         matchedCount,
         notFoundCount,
-        totalWeightKg: Math.round(totalWeightKg * 100) / 100,
+        totalWeightKg: totalWeightKgRounded,
+        totalWeightTons,
+        missingWeightLines,
+        recommendedWarehouse: dispatch.warehouse,
+        recommendedDriver: dispatch.driver,
+        recommendedTruck: dispatch.truck,
+        truckReason: dispatch.reason,
         depositsEstimate,
       },
+      confirmationQuestion,
       formattedText,
     };
   });
