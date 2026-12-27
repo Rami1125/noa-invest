@@ -4,7 +4,7 @@
 import { createServerFn } from "@tanstack/react-start";
 
 const DEFAULT_GAS_URL =
-  "https://script.google.com/macros/s/AKfycbzGOG7GxiXkT-OtUw4obBvGkyw_wKRhv2Jjf4I8qbLATIIMKAN099UHJqqYjdfKV-WwWw/exec";
+  "https://script.google.com/macros/s/AKfycby5x4sKFGCXxdlB7CrI7iWyOO-o7h48O38R6ZSBzJ1GGVewQsnTjN03uffP-TfiCXr76w/exec";
 
 const GAS_URL =
   (process.env.GAS_URL || process.env.VITE_SHEETS_ORDERS_URL || "").trim() || DEFAULT_GAS_URL;

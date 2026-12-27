@@ -82,7 +82,7 @@ import {
 describe("Google Apps Script Backend Integration", () => {
   it("defines the production API_BASE and MASTER_SHEET_ID correctly", () => {
     expect(API_BASE).toBe(
-      "https://script.google.com/macros/s/AKfycbzGOG7GxiXkT-OtUw4obBvGkyw_wKRhv2Jjf4I8qbLATIIMKAN099UHJqqYjdfKV-WwWw/exec",
+      "https://script.google.com/macros/s/AKfycby5x4sKFGCXxdlB7CrI7iWyOO-o7h48O38R6ZSBzJ1GGVewQsnTjN03uffP-TfiCXr76w/exec",
     );
     expect([
       "1FsLseQrKbIj_AvlE6-dW4J12Gr88P3uaoFVBjEcUjsw",

@@ -13,7 +13,7 @@ import type {
 } from "./types";
 
 const DEFAULT_GAS_URL =
-  "https://script.google.com/macros/s/AKfycbzDBD835D-1R6RRRZ6prbP3FOz1ChIg7HK5WiImHOhoBQ1Jstant4wZQWBQtnq4apYmEA/exec";
+  "https://script.google.com/macros/s/AKfycby5x4sKFGCXxdlB7CrI7iWyOO-o7h48O38R6ZSBzJ1GGVewQsnTjN03uffP-TfiCXr76w/exec";
 
 function gasUrl(): string {
   const url = (
