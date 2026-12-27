@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Copy,
+  History,
   Info,
   Loader2,
   Package,
@@ -26,6 +27,14 @@ import {
   type NormalizeOrderResult,
   type TrainingRule,
 } from "@/lib/order-normalizer.functions";
+import {
+  deleteLearnedRuleFn,
+  getNormalizationMemoryFn,
+  saveLearnedRulesFn,
+  type NormalizationMemoryStore,
+  type SavedNormalizedOrder,
+} from "@/lib/order-memory.functions";
+import { NormalizedOrderInjectBar } from "./NormalizedOrderInjectBar";
 import type { DeliveryNote } from "@/lib/data";
 import { normalizeHebrew } from "@/lib/new-order/hebrew-normalize";
 import { playDispatchChime } from "@/lib/audio-alerts";
@@ -36,9 +45,9 @@ type NormTurn = {
   id: string;
   time: string;
   message: string;
-  customerOverride?: string;
-  result?: NormalizeOrderResult;
-  error?: string;
+  customerOverride?: string | undefined;
+  result?: NormalizeOrderResult | undefined;
+  error?: string | undefined;
 };
 
 const SAMPLE_PRESETS: Array<{ label: string; text: string }> = [
@@ -91,15 +100,61 @@ export function OrderNormalizerTab({
   const [isRunning, setIsRunning] = useState(false);
   const [turns, setTurns] = useState<NormTurn[]>([]);
   const [rules, setRules] = useState<TrainingRule[]>([]);
+  const [orderHistory, setOrderHistory] = useState<SavedNormalizedOrder[]>([]);
   const [showRules, setShowRules] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const [ruleModalSlang, setRuleModalSlang] = useState<string | null>(null);
   const [ruleSearch, setRuleSearch] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    setRules(loadTrainingRules());
+  const syncRulesFromStore = useCallback((store: NormalizationMemoryStore) => {
+    const mapped: TrainingRule[] = store.rules.map((r) => ({
+      id: r.id,
+      slang: r.slang,
+      sku: r.sku,
+      note: r.note || r.officialName,
+    }));
+    setRules(mapped);
+    saveTrainingRules(mapped);
+    setOrderHistory(store.history || []);
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const localInitial = loadTrainingRules();
+    const timer = setTimeout(() => {
+      if (!cancelled) setRules(localInitial);
+    }, 0);
+    getNormalizationMemoryFn()
+      .then((store) => {
+        if (cancelled) return;
+        if (store.rules.length > 0 || store.history.length > 0) {
+          syncRulesFromStore(store);
+        } else if (localInitial.length > 0) {
+          // העלאת כללים קיימים מהדפדפן לזיכרון השרת בפעם הראשונה
+          saveLearnedRulesFn({
+            data: {
+              rules: localInitial.map((r) => ({
+                slang: r.slang,
+                sku: r.sku,
+                officialName: r.note || r.sku,
+                note: r.note,
+              })),
+            },
+          })
+            .then((res) => {
+              if (!cancelled) syncRulesFromStore(res.store);
+            })
+            .catch(() => undefined);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [syncRulesFromStore]);
 
   useEffect(() => {
     if (initialCustomerNo) setCustomerOverride(initialCustomerNo);
@@ -171,8 +226,8 @@ export function OrderNormalizerTab({
         const result = await normalizeOrderWithNoaFn({
           data: {
             message,
-            customerNo: isNo ? trimmedCust : undefined,
-            customerQuery: trimmedCust && !isNo ? trimmedCust : undefined,
+            ...(isNo ? { customerNo: trimmedCust } : {}),
+            ...(trimmedCust && !isNo ? { customerQuery: trimmedCust } : {}),
             trainingRules: activeRules,
             useAi: true,
           },
@@ -211,6 +266,25 @@ export function OrderNormalizerTab({
     saveTrainingRules(next);
     setRuleModalSlang(null);
     setRuleSearch("");
+
+    void saveLearnedRulesFn({
+      data: {
+        rules: [
+          item === "NOT_FOUND"
+            ? { slang: cleanSlang, sku: "NOT_FOUND", officialName: "לא נמצא", note: "לא קיים במילון" }
+            : {
+                slang: cleanSlang,
+                sku: item.sku,
+                officialName: item.name,
+                unit: item.unit,
+                category: item.category,
+                note: item.name,
+              },
+        ],
+      },
+    })
+      .then((res) => syncRulesFromStore(res.store))
+      .catch(() => undefined);
   };
 
   const approveCloseSuggestion = (
@@ -232,6 +306,22 @@ export function OrderNormalizerTab({
     ];
     setRules(next);
     saveTrainingRules(next);
+    void saveLearnedRulesFn({
+      data: {
+        rules: [
+          {
+            slang: cleanSlang,
+            sku: suggestion.sku,
+            officialName: suggestion.officialName,
+            unit: suggestion.unit,
+            category: suggestion.category,
+            note: `${suggestion.officialName} (אושר מהצעה קרובה)`,
+          },
+        ],
+      },
+    })
+      .then((res) => syncRulesFromStore(res.store))
+      .catch(() => undefined);
     void runNormalize(sourceMessage, next);
   };
 
@@ -239,6 +329,9 @@ export function OrderNormalizerTab({
     const next = rules.filter((r) => r.id !== id);
     setRules(next);
     saveTrainingRules(next);
+    void deleteLearnedRuleFn({ data: { id } })
+      .then((store) => syncRulesFromStore(store))
+      .catch(() => undefined);
   };
 
   const copyText = (id: string, text: string) => {
@@ -265,11 +358,25 @@ export function OrderNormalizerTab({
           </span>
           <button
             type="button"
-            onClick={() => setShowRules((v) => !v)}
+            onClick={() => {
+              setShowRules((v) => !v);
+              setShowHistory(false);
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 font-semibold text-amber-200 hover:bg-amber-400/20"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            כללי אימון ({rules.length})
+            זיכרון נרמול ({rules.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowHistory((v) => !v);
+              setShowRules(false);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/30 bg-sky-400/10 px-2.5 py-1 font-semibold text-sky-200 hover:bg-sky-400/20"
+          >
+            <History className="h-3.5 w-3.5" />
+            היסטוריית הזמנות ({orderHistory.length})
           </button>
         </div>
 
@@ -300,11 +407,11 @@ export function OrderNormalizerTab({
         </div>
       </div>
 
-      {/* מגירת כללי אימון שנלמדו בסשן */}
+      {/* מגירת זיכרון נרמול שמור מהזמנה להזמנה */}
       {showRules && (
         <div className="border-b border-amber-400/20 bg-amber-950/20 px-3 py-2.5 sm:px-5">
           <div className="mb-1.5 flex items-center justify-between text-xs font-bold text-amber-200">
-            <span>כללי אימון פעילים (נשמרים מקומית לבדיקות עד 100% דיוק)</span>
+            <span>זיכרון נרמול פעיל (נשמר בשרת + דפדפן ומוזרק אוטומטית לכל הזמנה חדשה)</span>
             <button
               type="button"
               onClick={() => setShowRules(false)}
@@ -315,7 +422,7 @@ export function OrderNormalizerTab({
           </div>
           {rules.length === 0 ? (
             <p className="text-xs text-slate-400">
-              עדיין אין כללי אימון שמורים. לחצו על «למד כלל» ליד כל שורה בתוצאות כדי לתקן סלנג או לסמן «לא נמצא».
+              עדיין אין כללי נרמול שמורים. לחצו על «למד כלל» ליד שורה או «שמור זיכרון נרמול» אחרי הזמנה מנורמלת.
             </p>
           ) : (
             <div className="flex flex-wrap gap-1.5">
@@ -338,6 +445,76 @@ export function OrderNormalizerTab({
                     <Trash2 className="h-3 w-3" />
                   </button>
                 </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* מגירת היסטוריית הזמנות מנורמלות שהוזרקו או נשמרו */}
+      {showHistory && (
+        <div className="max-h-56 overflow-y-auto border-b border-sky-400/20 bg-sky-950/20 px-3 py-2.5 sm:px-5">
+          <div className="mb-1.5 flex items-center justify-between text-xs font-bold text-sky-200">
+            <span>היסטוריית הזמנות מנורמלות ({orderHistory.length})</span>
+            <button
+              type="button"
+              onClick={() => setShowHistory(false)}
+              className="text-slate-400 hover:text-white"
+            >
+              סגור
+            </button>
+          </div>
+          {orderHistory.length === 0 ? (
+            <p className="text-xs text-slate-400">
+              עדיין לא נשמרו או הוזרקו הזמנות מנורמלות.
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              {orderHistory.slice(0, 15).map((h) => (
+                <div
+                  key={h.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-black/30 px-3 py-1.5 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-bold text-white">{h.customerName}</span>
+                    {h.customerNo ? (
+                      <span className="mr-1.5 font-mono text-slate-400">#{h.customerNo}</span>
+                    ) : null}
+                    <span className="mr-2 text-[11px] text-slate-400">
+                      {h.lines.filter((l) => l.status === "matched").length} פריטים · {h.rulesSavedCount} כללים נשמרו ·{" "}
+                      {new Date(h.createdAt).toLocaleString("he-IL")}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={
+                        "rounded px-2 py-0.5 text-[10px] font-bold " +
+                        (h.status === "injected"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : h.status === "failed"
+                            ? "bg-rose-500/20 text-rose-300"
+                            : "bg-sky-500/20 text-sky-300")
+                      }
+                    >
+                      {h.status === "injected"
+                        ? `הוזרקה #${h.injectedOrderId}`
+                        : h.status === "failed"
+                          ? "שמורה (כשל הזרקה)"
+                          : "נשמרה"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInput(h.rawMessage);
+                        setCustomerOverride(h.customerNo || h.customerName);
+                        setShowHistory(false);
+                      }}
+                      className="rounded border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-white/15"
+                    >
+                      טען מחדש
+                    </button>
+                  </div>
+                </div>
               ))}
             </div>
           )}
@@ -718,6 +895,13 @@ export function OrderNormalizerTab({
                       <div className="text-[10px] text-slate-400">{turn.result.summary.truckReason}</div>
                     </div>
                   </div>
+
+                  {/* זיהוי לקוח, שמירת זיכרון נרמול והזרקת הזמנה (לקוח קיים או חדש) */}
+                  <NormalizedOrderInjectBar
+                    rawMessage={turn.message}
+                    result={turn.result}
+                    onMemoryUpdated={(store) => syncRulesFromStore(store)}
+                  />
 
                   {/* שאלת אישור קצרה לפני המשך טיפול */}
                   <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/20 px-3 py-2 text-xs font-semibold text-emerald-200">

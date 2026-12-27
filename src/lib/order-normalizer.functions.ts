@@ -102,6 +102,7 @@ export type NormalizeOrderResult = {
   dictTotalItems: number;
   dictCategoriesCount: number;
   dictSource: string;
+  memoryRulesLoaded?: number;
   customerProfile: DetectedCustomerProfile;
   lines: NormalizedOrderLine[];
   coherenceFlags: CoherenceFlag[];
@@ -1156,18 +1157,33 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
     } satisfies NormalizeOrderInput;
   })
   .handler(async ({ data }): Promise<NormalizeOrderResult> => {
-    // טעינת מלוא המילון הלוגיסטי (כל הרשומות והקטגוריות) ללא כל מדגם חלקי או גרירת צ'אט
-    const [dict, notes] = await Promise.all([
+    // טעינת מלוא המילון הלוגיסטי + זיכרון הנרמול המתמשך מהזמנות קודמות
+    const { loadLearnedRulesServer } = await import("./order-memory.server");
+    const [dict, notes, persistedRules] = await Promise.all([
       loadLogisticsDict(false),
       realDeps.loadNotes().catch(() => [] as Rec[]),
+      loadLearnedRulesServer().catch(() => []),
     ]);
 
     const dictBySku = new Map<string, LogisticsDictItem>(dict.items.map((it) => [it.sku, it]));
     const rulesBySlang = new Map<string, TrainingRule>();
+    // תחילה טוענים כללים שנלמדו מהזמנות עבר בשרת, ואחר כך כללים מפורשים מהלקוח (קדימות ללקוח)
+    for (const pr of persistedRules) {
+      const k = normalizeHebrew(pr.slang);
+      if (k) {
+        rulesBySlang.set(k, {
+          id: pr.id,
+          slang: pr.slang,
+          sku: pr.sku,
+          note: pr.note || `${pr.officialName} (זיכרון נרמול מהזמנות קודמות)`,
+        });
+      }
+    }
     for (const r of data.trainingRules || []) {
       const k = normalizeHebrew(r.slang);
       if (k) rulesBySlang.set(k, r);
     }
+    const mergedTrainingRules = [...rulesBySlang.values()];
 
     const customerProfile = await resolveCustomerProfile({
       message: data.message,
@@ -1237,7 +1253,7 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
             depositExempt: customerProfile.depositExempt,
           },
           rawMessage: data.message,
-          trainingRules: (data.trainingRules || []).map((r) => ({
+          trainingRules: mergedTrainingRules.map((r) => ({
             slang: r.slang,
             sku: r.sku,
             note: r.note,
@@ -1613,6 +1629,7 @@ export const normalizeOrderWithNoaFn = createServerFn({ method: "POST" })
       dictTotalItems: dict.total,
       dictCategoriesCount: dict.categories.length,
       dictSource: dict.source,
+      memoryRulesLoaded: persistedRules.length,
       customerProfile,
       lines: finalLines,
       coherenceFlags: mergedFlags,

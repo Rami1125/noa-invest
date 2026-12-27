@@ -158,23 +158,29 @@ export const getOrderBootstrapFn = createServerFn({ method: "POST" }).handler(
   },
 );
 
+export async function injectNewOrderServer(
+  data: InjectNewOrderPayload,
+): Promise<InjectNewOrderResult> {
+  const raw = data as unknown as Record<string, unknown>;
+  try {
+    return await postGas<InjectNewOrderResult>("injectNewOrder", raw);
+  } catch (postErr) {
+    // גיבוי דרך GET אם אין קובץ מצורף כבד (עוקף לחלוטין בעיות 302 POST)
+    if (!raw.attachment) {
+      const cleanPayload = { ...raw };
+      delete cleanPayload.attachment;
+      return await getGas<InjectNewOrderResult>("injectNewOrder", {
+        payload: JSON.stringify(cleanPayload),
+      });
+    }
+    throw postErr;
+  }
+}
+
 export const injectNewOrderFn = createServerFn({ method: "POST" })
   .inputValidator((d: InjectNewOrderPayload) => d)
   .handler(async ({ data }): Promise<InjectNewOrderResult> => {
-    const raw = data as unknown as Record<string, unknown>;
-    try {
-      return await postGas<InjectNewOrderResult>("injectNewOrder", raw);
-    } catch (postErr) {
-      // גיבוי דרך GET אם אין קובץ מצורף כבד (עוקף לחלוטין בעיות 302 POST)
-      if (!raw.attachment) {
-        const cleanPayload = { ...raw };
-        delete cleanPayload.attachment;
-        return await getGas<InjectNewOrderResult>("injectNewOrder", {
-          payload: JSON.stringify(cleanPayload),
-        });
-      }
-      throw postErr;
-    }
+    return injectNewOrderServer(data);
   });
 
 export const updateOrderCustomerNumberFn = createServerFn({ method: "POST" })
