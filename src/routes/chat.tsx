@@ -94,6 +94,11 @@ function ChatScreen() {
   const [sessionId, setSessionId] = useState("s-init");
   const endRef = useRef<HTMLDivElement | null>(null);
 
+  useEffect(() => {
+    const t = setTimeout(() => setActiveTab(tabFromSearch), 0);
+    return () => clearTimeout(t);
+  }, [tabFromSearch]);
+
   const now = () =>
     new Date().toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
 
@@ -441,6 +446,19 @@ function ChatScreen() {
         />
       ) : (
         <>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-400/25 bg-emerald-950/30 px-3 py-2 text-xs sm:px-5">
+        <span className="font-semibold text-emerald-100">
+          לזיהוי לקוח במאגר (שם / מספר לקוח / כתובת / טלפון), זיכרון נרמול והזרקת הזמנה:
+        </span>
+        <button
+          type="button"
+          onClick={() => setActiveTab("normalize")}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1 font-bold text-white hover:bg-emerald-500"
+        >
+          <ClipboardCheck className="h-3.5 w-3.5" />
+          פתח אימון ונרמול הזמנות
+        </button>
+      </div>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-4 sm:px-5">
         {messages.map((m) => (
           <div key={m.id} className={"flex " + (m.sender === "user" ? "justify-start" : "justify-end")}>

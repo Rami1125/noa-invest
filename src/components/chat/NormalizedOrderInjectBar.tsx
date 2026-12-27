@@ -30,29 +30,42 @@ function isSafeHttpUrl(raw: string | undefined): boolean {
   }
 }
 
+export interface CustomerDraftSeed {
+  customerName: string;
+  customerNo: string;
+  address: string;
+  contactPhone: string;
+  lookup: CustomerLookupResult | null;
+}
+
 export function NormalizedOrderInjectBar({
   rawMessage,
   result,
+  initialDraft,
   onMemoryUpdated,
 }: {
   rawMessage: string;
   result: NormalizeOrderResult;
+  initialDraft?: CustomerDraftSeed | undefined;
   onMemoryUpdated: (store: NormalizationMemoryStore, savedCount: number) => void;
 }) {
   const [customerName, setCustomerName] = useState(
-    result.customerProfile.customerName || "",
+    initialDraft?.customerName || result.customerProfile.customerName || "",
   );
   const [customerNo, setCustomerNo] = useState(
-    result.customerProfile.customerNo || "",
+    initialDraft?.customerNo || result.customerProfile.customerNo || "",
   );
   const [address, setAddress] = useState(
-    result.customerProfile.fixedSiteAddress || "",
+    initialDraft?.address || result.customerProfile.fixedSiteAddress || "",
   );
-  const [contactPhone, setContactPhone] = useState("");
+  const [contactPhone, setContactPhone] = useState(
+    initialDraft?.contactPhone || "",
+  );
   const [notes, setNotes] = useState("");
 
   const [lookupBusy, setLookupBusy] = useState(false);
   const [lookup, setLookup] = useState<CustomerLookupResult | null>(() => {
+    if (initialDraft?.lookup) return initialDraft.lookup;
     if (result.customerProfile.customerNo && result.customerProfile.customerName) {
       return {
         status: "matched",

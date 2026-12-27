@@ -12,11 +12,13 @@ import {
   Package,
   Plus,
   RotateCcw,
+  Search,
   Send,
   Sparkles,
   Trash2,
   Truck,
   UserCheck,
+  UserPlus,
   Warehouse,
   XCircle,
 } from "lucide-react";
@@ -30,7 +32,9 @@ import {
 import {
   deleteLearnedRuleFn,
   getNormalizationMemoryFn,
+  lookupCustomerInRepoFn,
   saveLearnedRulesFn,
+  type CustomerLookupResult,
   type NormalizationMemoryStore,
   type SavedNormalizedOrder,
 } from "@/lib/order-memory.functions";
@@ -106,6 +110,13 @@ export function OrderNormalizerTab({
   const [ruleModalSlang, setRuleModalSlang] = useState<string | null>(null);
   const [ruleSearch, setRuleSearch] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [draftCustName, setDraftCustName] = useState("");
+  const [draftCustNo, setDraftCustNo] = useState(initialCustomerNo || "");
+  const [draftAddress, setDraftAddress] = useState("");
+  const [draftPhone, setDraftPhone] = useState("");
+  const [draftLookup, setDraftLookup] = useState<CustomerLookupResult | null>(null);
+  const [draftLookupBusy, setDraftLookupBusy] = useState(false);
+  const [draftLookupError, setDraftLookupError] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const syncRulesFromStore = useCallback((store: NormalizationMemoryStore) => {
@@ -206,7 +217,11 @@ export function OrderNormalizerTab({
 
       const activeRules = rulesOverride ?? rules;
       const turnId = `norm-${Date.now()}`;
-      const trimmedCust = customerOverride.trim();
+      const trimmedCust = (
+        draftCustNo.trim() ||
+        draftCustName.trim() ||
+        customerOverride.trim()
+      ).trim();
       const isNo = /^\d{3,10}$/.test(trimmedCust);
 
       setTurns((prev) => [
@@ -247,8 +262,31 @@ export function OrderNormalizerTab({
         setIsRunning(false);
       }
     },
-    [input, isRunning, rules, customerOverride, isSoundEnabled],
+    [input, isRunning, rules, customerOverride, draftCustNo, draftCustName, isSoundEnabled],
   );
+
+  const runDraftLookup = async () => {
+    if (draftLookupBusy || (!draftCustName.trim() && !draftCustNo.trim())) return;
+    setDraftLookupBusy(true);
+    setDraftLookupError(null);
+    try {
+      const res = await lookupCustomerInRepoFn({
+        data: { customerName: draftCustName.trim(), customerNo: draftCustNo.trim() },
+      });
+      setDraftLookup(res);
+      if (res.status === "matched" && res.matched) {
+        setDraftCustNo(res.matched.customerNo);
+        setDraftCustName(res.matched.name);
+        setCustomerOverride(res.matched.customerNo || res.matched.name);
+        if (res.matched.address) setDraftAddress(res.matched.address);
+        if (res.matched.phone) setDraftPhone(res.matched.phone);
+      }
+    } catch (err) {
+      setDraftLookupError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDraftLookupBusy(false);
+    }
+  };
 
   const addTrainingRule = (slang: string, item: LogisticsDictItem | "NOT_FOUND") => {
     const cleanSlang = slang.trim();
@@ -405,6 +443,150 @@ export function OrderNormalizerTab({
             </button>
           ) : null}
         </div>
+      </div>
+
+      {/* סרגל זיהוי לקוח במאגר — גלוי תמיד לפני ואחרי נרמול הזמנה */}
+      <div className="space-y-2 border-b border-emerald-400/20 bg-[#08121c] px-3 py-2.5 sm:px-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-white">
+            {draftLookup?.status === "matched" && draftLookup.matched ? (
+              <UserCheck className="h-4 w-4 text-emerald-400" />
+            ) : (
+              <UserPlus className="h-4 w-4 text-amber-300" />
+            )}
+            <span>זיהוי לקוח במאגר (לקוח קיים או חדש)</span>
+          </div>
+
+          {draftLookup ? (
+            draftLookup.status === "matched" && draftLookup.matched ? (
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-200">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                מזוהה במאגר: {draftLookup.matched.name} (#{draftLookup.matched.customerNo})
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-200">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                לא מזוהה במאגר — ייווצר לקוח חדש (500500)
+              </span>
+            )
+          ) : (
+            <span className="text-[11px] text-slate-400">
+              הזינו שם או מספר לקוח ולחצו «זהה במאגר»
+            </span>
+          )}
+        </div>
+
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-12">
+          <input
+            value={draftCustName}
+            onChange={(e) => {
+              setDraftCustName(e.target.value);
+              if (draftLookup?.status === "matched") setDraftLookup(null);
+            }}
+            placeholder="שם לקוח…"
+            aria-label="שם לקוח לזיהוי"
+            className="h-9 rounded-lg border border-white/15 bg-black/35 px-2.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-emerald-400/60 lg:col-span-3"
+          />
+          <input
+            list="noa-norm-customers"
+            value={draftCustNo}
+            onChange={(e) => {
+              const val = e.target.value;
+              setDraftCustNo(val);
+              setCustomerOverride(val);
+              if (draftLookup?.status === "matched") setDraftLookup(null);
+            }}
+            placeholder="מספר לקוח…"
+            aria-label="מספר לקוח לזיהוי"
+            className="h-9 rounded-lg border border-white/15 bg-black/35 px-2.5 font-mono text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-emerald-400/60 lg:col-span-2"
+          />
+          <input
+            value={draftAddress}
+            onChange={(e) => setDraftAddress(e.target.value)}
+            placeholder="כתובת אתר…"
+            aria-label="כתובת אתר לזיהוי"
+            className="h-9 rounded-lg border border-white/15 bg-black/35 px-2.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-emerald-400/60 lg:col-span-3"
+          />
+          <input
+            value={draftPhone}
+            onChange={(e) => setDraftPhone(e.target.value)}
+            placeholder="טלפון איש קשר…"
+            aria-label="טלפון איש קשר לזיהוי"
+            className="h-9 rounded-lg border border-white/15 bg-black/35 px-2.5 font-mono text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-emerald-400/60 lg:col-span-2"
+          />
+          <div className="flex items-center gap-1.5 sm:col-span-2 lg:col-span-2">
+            <button
+              type="button"
+              onClick={() => void runDraftLookup()}
+              disabled={draftLookupBusy || (!draftCustName.trim() && !draftCustNo.trim())}
+              className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 text-xs font-bold text-sky-200 hover:bg-sky-500/25 disabled:opacity-45"
+            >
+              {draftLookupBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Search className="h-3.5 w-3.5" />
+              )}
+              זהה במאגר
+            </button>
+            {(draftCustName || draftCustNo || draftAddress || draftPhone || draftLookup) ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftCustName("");
+                  setDraftCustNo("");
+                  setDraftAddress("");
+                  setDraftPhone("");
+                  setDraftLookup(null);
+                  setDraftLookupError(null);
+                  setCustomerOverride("");
+                }}
+                className="h-9 rounded-lg border border-white/15 bg-white/5 px-2.5 text-[11px] font-semibold text-slate-300 hover:bg-white/10"
+              >
+                נקה
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        {draftLookupError ? (
+          <div className="rounded-lg border border-rose-400/40 bg-rose-950/40 px-3 py-1.5 text-xs font-semibold text-rose-200">
+            {draftLookupError}
+          </div>
+        ) : null}
+
+        {draftLookup && draftLookup.status === "not_found" && draftLookup.candidates.length > 0 ? (
+          <div className="space-y-1 rounded-lg border border-white/10 bg-black/25 p-2">
+            <div className="text-[11px] font-semibold text-slate-300">
+              נמצאו לקוחות דומים במאגר — לחץ לבחירה:
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {draftLookup.candidates.map((c) => (
+                <button
+                  key={`${c.customerNo}-${c.name}`}
+                  type="button"
+                  onClick={() => {
+                    setDraftCustNo(c.customerNo);
+                    setDraftCustName(c.name);
+                    setCustomerOverride(c.customerNo || c.name);
+                    if (c.address) setDraftAddress(c.address);
+                    if (c.phone) setDraftPhone(c.phone);
+                    setDraftLookupError(null);
+                    setDraftLookup({
+                      status: "matched",
+                      matched: { ...c, source: "index" },
+                      candidates: [],
+                      queryName: c.name,
+                      queryNo: c.customerNo,
+                    });
+                  }}
+                  className="rounded-lg border border-sky-400/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/20"
+                >
+                  {c.name} (#{c.customerNo})
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {/* מגירת זיכרון נרמול שמור מהזמנה להזמנה */}
@@ -900,6 +1082,13 @@ export function OrderNormalizerTab({
                   <NormalizedOrderInjectBar
                     rawMessage={turn.message}
                     result={turn.result}
+                    initialDraft={{
+                      customerName: draftCustName,
+                      customerNo: draftCustNo,
+                      address: draftAddress,
+                      contactPhone: draftPhone,
+                      lookup: draftLookup,
+                    }}
                     onMemoryUpdated={(store) => syncRulesFromStore(store)}
                   />
 
