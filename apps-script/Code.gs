@@ -108,6 +108,26 @@ function doGet(e) {
         }
         return jsonResponse(handleGetIturanPto(p));
 
+      case "getSites":
+        if (typeof handleGetSites !== "function") {
+          return jsonResponse({
+            success: false,
+            error: "missing_handler",
+            message: "יש לוודא שהקובץ SitesApi.gs קיים בפרויקט"
+          });
+        }
+        return jsonResponse(handleGetSites(p));
+
+      case "getSiteDetails":
+        if (typeof handleGetSiteDetails !== "function") {
+          return jsonResponse({
+            success: false,
+            error: "missing_handler",
+            message: "יש לוודא שהקובץ SitesApi.gs (v2) קיים בפרויקט"
+          });
+        }
+        return jsonResponse(handleGetSiteDetails(p));
+
       default:
         return jsonResponse({
           success: false,

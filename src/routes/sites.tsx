@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import "./sites.css";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowLeft,
@@ -15,7 +15,10 @@ import {
   Database,
   Download,
   ExternalLink,
+  FileText,
   Filter as FilterIcon,
+  Gauge,
+  History,
   LocateFixed,
   Map as MapIcon,
   MapPin,
@@ -30,6 +33,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   TriangleAlert,
+  Truck,
   Users,
   Warehouse,
   X,
@@ -37,14 +41,20 @@ import {
 import DeliveryPlanner from "@/components/delivery-planner";
 import { Button } from "@/components/ui/button";
 import { getPurchaseMatrixFn } from "@/lib/customer-history.functions";
-import { getSitesServerFn, type RawSiteRow } from "@/lib/sites-api.functions";
+import {
+  getSiteDetailsServerFn,
+  getSitesServerFn,
+  type RawSiteRow,
+} from "@/lib/sites-api.functions";
 import {
   filterSites,
+  isSafeHttpUrl,
   severity,
   validCoordinates,
   validThresholds,
   warehouses,
   type Filter,
+  type SiteDetailsPayload,
   type SiteRecord,
   type Sort,
 } from "@/lib/sites-model";
@@ -77,14 +87,19 @@ function mapRawSiteToRecord(raw: RawSiteRow, index: number): SiteRecord {
   const fullCustomer = String(raw.customer || "לקוח ללא שם");
   const primaryCustomer = fullCustomer.split(";")[0]?.trim() || fullCustomer;
   const codeMatch = primaryCustomer.match(/^(\d{5,7})\s+(.+)$/);
+  const matchedCode = codeMatch?.[1] ?? "";
+  const matchedName = codeMatch?.[2]?.trim() || primaryCustomer;
 
   return {
     id: String(raw.rowNumber ?? raw.siteKey ?? `site-${index}`),
-    customer: codeMatch ? codeMatch[2].trim() : primaryCustomer,
-    customerCode: String(raw.customerNo || (codeMatch ? codeMatch[1] : "")),
+    siteKey: raw.siteKey || undefined,
+    customer: matchedName,
+    customerCode: String(raw.customerNo || matchedCode),
     address: String(raw.address || ""),
     city: String(raw.city || ""),
     visits: raw.visits ?? null,
+    repeatVisitCount: raw.repeatVisitCount,
+    accuracyScore: raw.accuracyScore,
     avgStopMin: raw.avgStopMin ?? null,
     maxStopMin: raw.maxStopMin ?? null,
     p80Min: raw.p80Min ?? null,
@@ -94,7 +109,85 @@ function mapRawSiteToRecord(raw: RawSiteRow, index: number): SiteRecord {
     driveHarashMin: raw.driveHarashMin ?? null,
     distTalmidKm: raw.distTalmidKm ?? null,
     driveTalmidMin: raw.driveTalmidMin ?? null,
-  } as SiteRecord;
+  };
+}
+
+function buildPurchaseMapFromMatrix(
+  matrix: Awaited<ReturnType<typeof getPurchaseMatrixFn>> | undefined,
+): PurchaseMap {
+  const lines = matrix?.lines || [];
+  const dictBySku: Record<string, { sku?: string; name?: string; unit?: string }> = {};
+  for (const d of matrix?.dictItems || []) {
+    if (d.sku) dictBySku[d.sku] = d;
+  }
+
+  const acc: Record<
+    string,
+    {
+      customerNo: string;
+      customerName: string;
+      totalQty: number;
+      notes: Record<string, boolean>;
+      products: Record<string, { name: string; qty: number; unit: string }>;
+    }
+  > = {};
+
+  for (const line of lines) {
+    const cno = String(line.customerNo || "").trim();
+    if (!cno) continue;
+    let entry = acc[cno];
+    if (!entry) {
+      entry = {
+        customerNo: cno,
+        customerName: line.customerName || cno,
+        totalQty: 0,
+        notes: {},
+        products: {},
+      };
+      acc[cno] = entry;
+    }
+    if (line.customerName) entry.customerName = line.customerName;
+    const qty = Number(line.qty) || 0;
+    entry.totalQty += qty;
+    if (line.noteId) entry.notes[line.noteId] = true;
+
+    const pk = line.sku || line.name;
+    if (!pk) continue;
+    const d = line.sku ? dictBySku[line.sku] : undefined;
+    const prev = entry.products[pk] || {
+      name: d?.name || line.name || pk,
+      qty: 0,
+      unit: line.unit || d?.unit || "",
+    };
+    prev.qty += qty;
+    entry.products[pk] = prev;
+  }
+
+  const finalMap: PurchaseMap = {};
+  for (const cno of Object.keys(acc)) {
+    const val = acc[cno];
+    if (!val) continue;
+    finalMap[cno] = {
+      customerNo: val.customerNo,
+      customerName: val.customerName,
+      totalQty: Math.round(val.totalQty * 10) / 10,
+      noteCount: Object.keys(val.notes).length,
+      topProducts: Object.keys(val.products)
+        .map((sku) => {
+          const p = val.products[sku];
+          if (!p) return null;
+          return {
+            sku,
+            name: p.name,
+            unit: p.unit,
+            qty: Math.round(p.qty * 10) / 10,
+          };
+        })
+        .filter((item): item is { sku: string; name: string; qty: number; unit: string } => item !== null)
+        .sort((a, b) => b.qty - a.qty),
+    };
+  }
+  return finalMap;
 }
 
 export const Route = createFileRoute("/sites")({
@@ -159,104 +252,82 @@ function SitesPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [plannedIds, setPlannedIds] = useState<string[]>([]);
   const [notice, setNotice] = useState("");
+  const [siteDetails, setSiteDetails] = useState<SiteDetailsPayload | null>(null);
+  const [detailsLoading, setDetailsLoading] = useState(false);
+  const [detailsError, setDetailsError] = useState<string | null>(null);
+
+  const cardRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const selectedProfileRef = useRef<HTMLElement | null>(null);
+  const selectionSourceRef = useRef<"map" | "list" | "other">("other");
+
+  const applySitesResult = useCallback(
+    (
+      sitesRes: PromiseSettledResult<Awaited<ReturnType<typeof getSitesServerFn>>>,
+      matrixRes: PromiseSettledResult<Awaited<ReturnType<typeof getPurchaseMatrixFn>>>,
+    ) => {
+      if (sitesRes.status === "fulfilled") {
+        setVerifiedSites(sitesRes.value.sites.map(mapRawSiteToRecord));
+        setFetchedAt(sitesRes.value.fetchedAt || new Date().toISOString());
+      } else {
+        setApiError(
+          sitesRes.reason instanceof Error
+            ? sitesRes.reason.message
+            : "שגיאה בטעינת נתוני האתרים",
+        );
+      }
+
+      if (matrixRes.status === "fulfilled") {
+        const matrix = matrixRes.value;
+        setPurchaseByCustomer(buildPurchaseMapFromMatrix(matrix));
+        setPurchaseStats({
+          notes: matrix?.noteCount || 0,
+          dictRows: matrix?.dictRows || 0,
+          connected: true,
+        });
+      }
+    },
+    [],
+  );
 
   const loadSites = useCallback(async () => {
     setLoading(true);
     setApiError(null);
-
     const [sitesRes, matrixRes] = await Promise.allSettled([
       getSitesServerFn(),
       getPurchaseMatrixFn(),
     ]);
-
-    if (sitesRes.status === "fulfilled") {
-      setVerifiedSites(sitesRes.value.sites.map(mapRawSiteToRecord));
-      setFetchedAt(sitesRes.value.fetchedAt || new Date().toISOString());
-    } else {
-      setApiError(
-        sitesRes.reason instanceof Error ? sitesRes.reason.message : "שגיאה בטעינת נתוני האתרים",
-      );
-    }
-
-    if (matrixRes.status === "fulfilled") {
-      const matrix = matrixRes.value;
-      const lines = matrix?.lines || [];
-      const dictBySku = new Map<string, (typeof matrix.dictItems)[0]>();
-      for (const d of matrix?.dictItems || []) {
-        if (d.sku) dictBySku.set(d.sku, d);
-      }
-
-      const acc = new Map<
-        string,
-        {
-          customerNo: string;
-          customerName: string;
-          totalQty: number;
-          notes: Set<string>;
-          products: Map<string, { name: string; qty: number; unit: string }>;
-        }
-      >();
-
-      for (const line of lines) {
-        const cno = String(line.customerNo || "").trim();
-        if (!cno) continue;
-        let entry = acc.get(cno);
-        if (!entry) {
-          entry = {
-            customerNo: cno,
-            customerName: line.customerName || cno,
-            totalQty: 0,
-            notes: new Set(),
-            products: new Map(),
-          };
-          acc.set(cno, entry);
-        }
-        if (line.customerName) entry.customerName = line.customerName;
-        const qty = Number(line.qty) || 0;
-        entry.totalQty += qty;
-        if (line.noteId) entry.notes.add(line.noteId);
-
-        const pk = line.sku || line.name;
-        if (!pk) continue;
-        const d = line.sku ? dictBySku.get(line.sku) : undefined;
-        const prev = entry.products.get(pk) || {
-          name: d?.name || line.name || pk,
-          qty: 0,
-          unit: line.unit || d?.unit || "",
-        };
-        prev.qty += qty;
-        entry.products.set(pk, prev);
-      }
-
-      const finalMap: PurchaseMap = {};
-      for (const [cno, val] of acc) {
-        finalMap[cno] = {
-          customerNo: val.customerNo,
-          customerName: val.customerName,
-          totalQty: Math.round(val.totalQty * 10) / 10,
-          noteCount: val.notes.size,
-          topProducts: Array.from(val.products.entries())
-            .map(([sku, p]) => ({ sku, ...p, qty: Math.round(p.qty * 10) / 10 }))
-            .sort((a, b) => b.qty - a.qty),
-        };
-      }
-
-      setPurchaseByCustomer(finalMap);
-      setPurchaseStats({
-        notes: matrix?.noteCount || 0,
-        dictRows: matrix?.dictRows || 0,
-        connected: true,
-      });
-    }
-
+    applySitesResult(sitesRes, matrixRes);
     setLoading(false);
-  }, []);
+  }, [applySitesResult]);
 
   useEffect(() => {
-    loadSites();
-  }, [loadSites]);
+    let cancelled = false;
+    Promise.allSettled([getSitesServerFn(), getPurchaseMatrixFn()]).then(
+      ([sitesRes, matrixRes]) => {
+        if (cancelled) return;
+        applySitesResult(sitesRes, matrixRes);
+        setLoading(false);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [applySitesResult]);
 
-  const select = useCallback((id: string) => setSelectedId(id), []);
+  const select = useCallback((id: string) => {
+    selectionSourceRef.current = "other";
+    setSelectedId(id);
+  }, []);
+
+  const handleMapSelect = useCallback((id: string) => {
+    selectionSourceRef.current = "map";
+    setSelectedId(id);
+  }, []);
+
+  const handleListSelect = useCallback((id: string) => {
+    selectionSourceRef.current = "list";
+    setSelectedId(id);
+  }, []);
 
   const kpis = useMemo(() => {
     const total = verifiedSites.length;
@@ -276,10 +347,88 @@ function SitesPage() {
     [verifiedSites, query, filter, sort, delayed, critical, origin],
   );
 
-  const selected = verifiedSites.find((s) => s.id === selectedId);
+  const selected = useMemo(
+    () => verifiedSites.find((s) => s.id === selectedId) || null,
+    [verifiedSites, selectedId],
+  );
   const selectedPurchase = selected?.customerCode
     ? purchaseByCustomer[selected.customerCode]
     : undefined;
+
+  // Bi-directional smooth auto-scroll sync
+  useEffect(() => {
+    if (!selectedId) return;
+    const src = selectionSourceRef.current;
+    const raf = requestAnimationFrame(() => {
+      if (src === "map") {
+        cardRefs.current[selectedId]?.scrollIntoView({
+          behavior: "smooth",
+          block: "nearest",
+        });
+      } else if (src === "list") {
+        selectedProfileRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "nearest",
+        });
+      }
+      selectionSourceRef.current = "other";
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [selectedId]);
+
+  // On-demand multi-tab Site Intelligence fetch (visits, PTO, handwritten, Galya archive)
+  useEffect(() => {
+    if (!selected) {
+      return;
+    }
+    let cancelled = false;
+    const req = {
+      siteKey: selected.siteKey || "",
+      address: selected.address,
+      city: selected.city,
+      customerNo: selected.customerCode,
+      hasCoords: validCoordinates(selected.lat, selected.lng),
+    };
+    const timer = setTimeout(() => {
+      setDetailsLoading(true);
+      setDetailsError(null);
+      setSiteDetails(null);
+      getSiteDetailsServerFn({ data: req })
+        .then((res) => {
+          if (cancelled) return;
+          setSiteDetails(res);
+          setDetailsLoading(false);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setDetailsError(err instanceof Error ? err.message : "שגיאה בטעינת מודיעין אתר");
+          setDetailsLoading(false);
+        });
+    }, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [selected]);
+
+  const warehouseAverages = useMemo(() => {
+    const avgOf = (vals: (number | null)[]): string => {
+      const clean = vals.filter((v): v is number => v !== null && Number.isFinite(v) && v > 0);
+      if (!clean.length) return "—";
+      const mean = clean.reduce((a, b) => a + b, 0) / clean.length;
+      return (Math.round(mean * 10) / 10).toLocaleString("he-IL");
+    };
+    return {
+      harash_10: {
+        dist: avgOf(sites.map((s) => s.distHarashKm)),
+        drive: avgOf(sites.map((s) => s.driveHarashMin)),
+      },
+      hatalmid_6: {
+        dist: avgOf(sites.map((s) => s.distTalmidKm)),
+        drive: avgOf(sites.map((s) => s.driveTalmidMin)),
+      },
+    } as Record<string, { dist: string; drive: string }>;
+  }, [sites]);
 
   const togglePlan = (id: string) =>
     setPlannedIds((ids) => (ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]));
@@ -312,65 +461,295 @@ function SitesPage() {
     URL.revokeObjectURL(url);
   };
 
+  const activeAccuracy = siteDetails?.accuracy;
+  const accuracyScoreVal = activeAccuracy?.accuracyScore ?? selected?.accuracyScore ?? null;
+  const accuracyClass =
+    accuracyScoreVal === null
+      ? ""
+      : accuracyScoreVal >= 75
+        ? "is-high"
+        : accuracyScoreVal >= 45
+          ? "is-mid"
+          : "";
+  const deltaMinVal = activeAccuracy?.ptoVsHandwritingDeltaMin ?? null;
+
   const selectedProfileBlock = selected ? (
-    <section className="selected-profile">
+    <section
+      ref={selectedProfileRef}
+      className="selected-profile"
+      aria-label="פאנל מודיעין אתר נבחר"
+    >
       <div className="section-header">
         <div>
           <MapPin />
           <h2>{selected.customer}</h2>
+          {selected.customerCode && (
+            <span className="count-badge font-mono">#{selected.customerCode}</span>
+          )}
+          {accuracyScoreVal !== null && (
+            <span className={`accuracy-score-pill ${accuracyClass}`}>
+              <Gauge size={13} />
+              דיוק ואימות: {accuracyScoreVal}%
+            </span>
+          )}
         </div>
         <Button
           variant="ghost"
           size="icon"
           aria-label="סגור פרטי אתר"
-          onClick={() => setSelectedId(null)}
+          onClick={() => {
+            setSelectedId(null);
+            setSiteDetails(null);
+            setDetailsError(null);
+          }}
         >
           <X />
         </Button>
       </div>
-      <p>
-        {selected.address} · {selected.city}
+      <p className="text-sm text-[#486581]">
+        {selected.address}
+        {selected.city ? ` · ${selected.city}` : ""}
       </p>
       <div className="profile-stats">
         <span>
-          ביקורים <strong>{fmt(selected.visits)}</strong>
+          ביקורים חוזרים <strong>{fmt(activeAccuracy?.repeatVisitCount ?? selected.repeatVisitCount ?? selected.visits)}</strong>
         </span>
         <span>
-          ממוצע <strong>{fmt(selected.avgStopMin, " דק׳")}</strong>
+          ממוצע פריקה <strong>{fmt(activeAccuracy?.avgStopMin ?? selected.avgStopMin, " דק׳")}</strong>
         </span>
         <span>
           מקסימום <strong>{fmt(selected.maxStopMin, " דק׳")}</strong>
         </span>
         <span>
-          P80 <strong>{fmt(selected.p80Min, " דק׳")}</strong>
+          P80 <strong>{fmt(activeAccuracy?.p80StopMin ?? selected.p80Min, " דק׳")}</strong>
         </span>
         <span>
-          {validCoordinates(selected.lat, selected.lng) ? "GPS תקין" : "GPS חסר או לא תקין"}
+          פער PTO מול כתב יד{" "}
+          <strong>{deltaMinVal !== null ? `Δ ${deltaMinVal} דק׳` : "—"}</strong>
+        </span>
+        <span>
+          {validCoordinates(selected.lat, selected.lng) ? "GPS מאומת ✓" : "GPS חסר"}
         </span>
       </div>
-      {selectedPurchase && selectedPurchase.topProducts.length > 0 && (
-        <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5">
-          <div className="font-bold text-[#15324B] flex items-center gap-1.5">
-            <Package size={14} /> רכש מאומת בארכיון ({selectedPurchase.noteCount} תעודות ·{" "}
-            {selectedPurchase.totalQty} יח׳):
-          </div>
-          <div className="grid gap-1 sm:grid-cols-2">
-            {selectedPurchase.topProducts.slice(0, 6).map((pr) => (
-              <div
-                key={pr.sku}
-                className="flex justify-between gap-2 bg-white px-2.5 py-1.5 rounded-lg border border-slate-200"
-              >
-                <span className="truncate">
-                  <span className="font-mono text-slate-500">{pr.sku}</span> {pr.name}
-                </span>
-                <span className="font-bold shrink-0">
-                  {pr.qty} {pr.unit}
-                </span>
-              </div>
-            ))}
-          </div>
+
+      {detailsLoading && (
+        <div className="intel-skeleton">
+          מצליב ביקורים חוזרים, סשני PTO, כתב יד וארכיון תעודות גליה...
         </div>
       )}
+      {detailsError && !detailsLoading && (
+        <div className="intel-note" role="alert">
+          לא ניתן לטעון הצלבה מלאה כרגע: {detailsError}
+        </div>
+      )}
+
+      {!detailsLoading && (
+        <div className="intelligence-grid">
+          {/* Card 1: Repeat visits */}
+          <article className="intel-card">
+            <div className="intel-card-header">
+              <h3>
+                <History size={15} />
+                ביקורים חוזרים באתר
+              </h3>
+              <span>{siteDetails?.visits.length ?? 0} רשומות</span>
+            </div>
+            {siteDetails && siteDetails.visits.length > 0 ? (
+              <div className="intel-timeline">
+                {siteDetails.visits.map((v, idx) => (
+                  <div className="intel-timeline-item" key={v.visitKey || `${v.date}-${idx}`}>
+                    <div className="intel-timeline-top">
+                      <strong>{v.date || "ללא תאריך"}</strong>
+                      {v.stopDurationMin !== null && (
+                        <span className="count-badge">{v.stopDurationMin} דק׳</span>
+                      )}
+                    </div>
+                    <div className="intel-meta">
+                      {v.driver ? `נהג: ${v.driver}` : "נהג לא צוין"}
+                      {v.truck ? ` · משאית ${v.truck}` : ""}
+                    </div>
+                    {(v.arrival || v.departure) && (
+                      <div className="intel-meta">
+                        כניסה/יציאה: {v.arrival || "—"} – {v.departure || "—"}
+                      </div>
+                    )}
+                    {v.deliveryNoteId && (
+                      <div className="intel-meta font-mono">תעודה: {v.deliveryNoteId}</div>
+                    )}
+                    {v.qualityFlags && <div className="intel-note">{v.qualityFlags}</div>}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="intel-empty">
+                אין עדיין ביקורים מתועדים לאתר זה ב־היסטוריית_ביקורים.
+              </div>
+            )}
+          </article>
+
+          {/* Card 2: PTO vs Handwritten verification */}
+          <article className="intel-card">
+            <div className="intel-card-header">
+              <h3>
+                <Truck size={15} />
+                אימות מנוף וכתובת
+              </h3>
+              {deltaMinVal !== null ? (
+                <span className={deltaMinVal > 15 ? "delta-badge-warn" : "delta-badge-ok"}>
+                  Δ {deltaMinVal} דק׳ {deltaMinVal > 15 ? "· פער חריג" : "· תואם"}
+                </span>
+              ) : (
+                <span className="delta-badge-muted">PTO מול כתב יד</span>
+              )}
+            </div>
+            {siteDetails &&
+            (siteDetails.ptoSessions.length > 0 || siteDetails.handwritten.length > 0) ? (
+              <div className="intel-timeline">
+                {siteDetails.ptoSessions.map((p, idx) => (
+                  <div className="intel-timeline-item" key={`pto-${p.date}-${idx}`}>
+                    <div className="intel-timeline-top">
+                      <strong>PTO · {p.date || "—"}</strong>
+                      {p.netMinutes !== null && (
+                        <span className="count-badge">{p.netMinutes} דק׳ נטו</span>
+                      )}
+                    </div>
+                    <div className="intel-meta">
+                      {p.openTime || "—"} – {p.closeTime || "—"}
+                      {p.truck ? ` · ${p.truck}` : ""}
+                    </div>
+                    {p.matchStatus && <div className="intel-meta">סטטוס: {p.matchStatus}</div>}
+                  </div>
+                ))}
+                {siteDetails.handwritten.map((h, idx) => (
+                  <div
+                    className="intel-timeline-item"
+                    key={`hw-${h.date}-${idx}`}
+                    style={{ borderRightColor: "#d97706" }}
+                  >
+                    <div className="intel-timeline-top">
+                      <strong>כתב יד · {h.date || "—"}</strong>
+                      {h.unloadMin !== null && (
+                        <span className="delta-badge-muted">{h.unloadMin} דק׳</span>
+                      )}
+                    </div>
+                    <div className="intel-meta">
+                      {h.driver ? `נהג: ${h.driver}` : "נהג לא צוין"}
+                      {h.craneWindow ? ` · חלון: ${h.craneWindow}` : ""}
+                    </div>
+                    {(h.signatureStatus || h.warehouseStamp) && (
+                      <div className="intel-meta">
+                        חתימה: {h.signatureStatus || "—"} · חותמת: {h.warehouseStamp || "—"}
+                      </div>
+                    )}
+                    {h.returnsCredits && (
+                      <div className="intel-note">החזרות/זיכוי: {h.returnsCredits}</div>
+                    )}
+                    {h.delayNote && <div className="intel-note">עיכוב: {h.delayNote}</div>}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="intel-empty">
+                אין התאמות מתועדות ב־סשנים_PTO או ב־כתב יד לאתר זה.
+              </div>
+            )}
+          </article>
+
+          {/* Card 3: Verified SKUs, deposits & Drive PDF links */}
+          <article className="intel-card">
+            <div className="intel-card-header">
+              <h3>
+                <Package size={15} />
+                רכש ומק״טים מאומתים
+              </h3>
+              <span>
+                {siteDetails?.archiveNotes.length
+                  ? `${siteDetails.archiveNotes.length} תעודות`
+                  : selectedPurchase
+                    ? `${selectedPurchase.noteCount} תעודות`
+                    : "0 תעודות"}
+              </span>
+            </div>
+
+            {siteDetails && (siteDetails.topSkus.length > 0 || siteDetails.archiveNotes.length > 0) ? (
+              <div className="intel-timeline">
+                {siteDetails.topSkus.slice(0, 8).map((sk) => (
+                  <div className="intel-timeline-item" key={sk.sku}>
+                    <div className="intel-timeline-top">
+                      <span className="truncate font-semibold text-[#102a43]">
+                        <span className="font-mono text-[#627d98]">{sk.sku}</span> {sk.name}
+                      </span>
+                      <span className="font-bold shrink-0">
+                        {sk.totalQty} {sk.unit}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="intel-meta">{sk.noteCount} תעודות</span>
+                      {sk.sku === "60002" && (
+                        <span className="deposit-chip">פקדון בלה 60002</span>
+                      )}
+                      {sk.sku === "60060" && (
+                        <span className="deposit-chip">משטח סבן 60060</span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {siteDetails.archiveNotes.slice(0, 6).map((note) => (
+                  <div
+                    className="intel-timeline-item"
+                    key={note.noteId}
+                    style={{ borderRightColor: "#0f766e" }}
+                  >
+                    <div className="intel-timeline-top">
+                      <strong className="font-mono">תעודה {note.noteId}</strong>
+                      <span className="intel-meta">{note.date || "—"}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {note.deposits60002 > 0 && (
+                        <span className="deposit-chip">60002 × {note.deposits60002}</span>
+                      )}
+                      {note.deposits60060 > 0 && (
+                        <span className="deposit-chip">60060 × {note.deposits60060}</span>
+                      )}
+                      {isSafeHttpUrl(note.drivePdfUrl) && (
+                        <a
+                          href={note.drivePdfUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="intel-pdf-link"
+                        >
+                          <FileText size={12} />
+                          PDF בדרייב
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : selectedPurchase && selectedPurchase.topProducts.length > 0 ? (
+              <div className="intel-timeline">
+                {selectedPurchase.topProducts.slice(0, 6).map((pr) => (
+                  <div className="intel-timeline-item" key={pr.sku}>
+                    <div className="intel-timeline-top">
+                      <span className="truncate">
+                        <span className="font-mono text-[#627d98]">{pr.sku}</span> {pr.name}
+                      </span>
+                      <span className="font-bold shrink-0">
+                        {pr.qty} {pr.unit}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="intel-empty">
+                אין עדיין שורות מאומתות ב־ארכיון_תעודות_גליה לאתר זה.
+              </div>
+            )}
+          </article>
+        </div>
+      )}
+
       <div className="profile-actions">
         <Button onClick={() => togglePlan(selected.id)}>
           {plannedIds.includes(selected.id) ? <Check /> : <Plus />}
@@ -567,7 +946,7 @@ function SitesPage() {
               },
             ].map((kpi) => (
               <Button
-                variant="kpi"
+                variant="ghost"
                 key={kpi.title}
                 className="kpi-card"
                 data-active={filter !== "all" && filter === kpi.mode}
@@ -600,7 +979,7 @@ function SitesPage() {
                 key={item.id}
                 id={`tab-${item.id}`}
                 role="tab"
-                variant="tab"
+                variant="ghost"
                 data-active={tab === item.id}
                 aria-selected={tab === item.id}
                 aria-controls={`panel-${tab}`}
@@ -616,8 +995,11 @@ function SitesPage() {
                           ? tabs.length - 1
                           : (index + (event.key === "ArrowLeft" ? 1 : -1) + tabs.length) %
                             tabs.length;
-                    setTab(tabs[next].id);
-                    document.getElementById(`tab-${tabs[next].id}`)?.focus();
+                    const nextTab = tabs[next];
+                    if (nextTab) {
+                      setTab(nextTab.id);
+                      document.getElementById(`tab-${nextTab.id}`)?.focus();
+                    }
                   }
                 }}
               >
@@ -691,7 +1073,7 @@ function SitesPage() {
               ].map((item) => (
                 <Button
                   key={item.id}
-                  variant="filter"
+                  variant="ghost"
                   size="sm"
                   data-active={filter === item.id}
                   onClick={() => setFilter(item.id as Filter)}
@@ -737,7 +1119,7 @@ function SitesPage() {
                       <SiteMap
                         sites={sites}
                         selectedId={selectedId}
-                        onSelect={select}
+                        onSelect={handleMapSelect}
                         delayed={delayed}
                         critical={critical}
                         origin={origin}
@@ -789,11 +1171,14 @@ function SitesPage() {
                       <div className="site-items">
                         {sites.map((site) => (
                           <Button
-                            variant="kpi"
+                            variant="ghost"
                             className="site-item"
                             key={site.id}
+                            ref={(el) => {
+                              cardRefs.current[site.id] = el;
+                            }}
                             data-active={site.id === selectedId}
-                            onClick={() => select(site.id)}
+                            onClick={() => handleListSelect(site.id)}
                           >
                             <div>
                               <strong>{site.customer}</strong>
@@ -805,7 +1190,9 @@ function SitesPage() {
                               {labels[severity(site.p80Min, delayed, critical)]}
                             </span>
                             <div className="site-item-meta">
-                              {fmt(site.visits)} ביקורים · P80 {fmt(site.p80Min, " דק׳")}
+                              {fmt(site.repeatVisitCount ?? site.visits)} ביקורים · P80{" "}
+                              {fmt(site.p80Min, " דק׳")}
+                              {site.accuracyScore != null ? ` · דיוק ${site.accuracyScore}%` : ""}
                             </div>
                           </Button>
                         ))}
@@ -882,15 +1269,15 @@ function SitesPage() {
                       </Button>
                       <div className="warehouse-metrics">
                         <span>
-                          מרחק לאתרים
+                          מרחק ממוצע לאתרים
                           <strong>
-                            — <small>ק״מ</small>
+                            {warehouseAverages[w.id]?.dist ?? "—"} <small>ק״מ</small>
                           </strong>
                         </span>
                         <span>
-                          זמן נסיעה
+                          זמן נסיעה ממוצע
                           <strong>
-                            — <small>דקות</small>
+                            {warehouseAverages[w.id]?.drive ?? "—"} <small>דקות</small>
                           </strong>
                         </span>
                       </div>
