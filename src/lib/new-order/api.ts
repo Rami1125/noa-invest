@@ -165,13 +165,29 @@ export async function injectNewOrderServer(
   try {
     return await postGas<InjectNewOrderResult>("injectNewOrder", raw);
   } catch (postErr) {
-    // גיבוי דרך GET אם אין קובץ מצורף כבד (עוקף לחלוטין בעיות 302 POST)
-    if (!raw.attachment) {
+    const postMsg = postErr instanceof Error ? postErr.message : String(postErr);
+    // גיבוי דרך GET אם אין קובץ מצורף כבד (עוקף בעיות 302 POST בלבד)
+    if (!raw.attachment && !/unknown[_\s]action/i.test(postMsg)) {
       const cleanPayload = { ...raw };
       delete cleanPayload.attachment;
-      return await getGas<InjectNewOrderResult>("injectNewOrder", {
-        payload: JSON.stringify(cleanPayload),
-      });
+      try {
+        return await getGas<InjectNewOrderResult>("injectNewOrder", {
+          payload: JSON.stringify(cleanPayload),
+        });
+      } catch (getErr) {
+        const getMsg = getErr instanceof Error ? getErr.message : String(getErr);
+        if (/unknown[_\s]action/i.test(getMsg)) {
+          throw new Error(
+            "unknown_action: פריסת Google Apps Script הפעילה אינה כוללת את הנתיב injectNewOrder. יש לעדכן את Code.gs ו-NewOrder.gs בפרויקט Apps Script ולבצע Deploy → Manage deployments → New version.",
+          );
+        }
+        throw getErr;
+      }
+    }
+    if (/unknown[_\s]action/i.test(postMsg)) {
+      throw new Error(
+        "unknown_action: פריסת Google Apps Script הפעילה אינה כוללת את הנתיב injectNewOrder. יש לעדכן את Code.gs ו-NewOrder.gs בפרויקט Apps Script ולבצע Deploy → Manage deployments → New version.",
+      );
     }
     throw postErr;
   }

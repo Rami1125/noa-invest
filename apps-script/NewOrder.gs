@@ -296,24 +296,66 @@ function handleInjectNewOrder_(body) {
       }
     } catch (driveErr) {}
 
+    var parsedItems = [];
+    try {
+      var tmpItems = typeof itemsJson === "string" ? JSON.parse(itemsJson) : itemsJson;
+      if (Array.isArray(tmpItems)) parsedItems = tmpItems;
+    } catch (eParse) { parsedItems = []; }
+    var itemsSummary = parsedItems.map(function (it) {
+      var parts = [];
+      if (it.sku) parts.push(it.sku);
+      if (it.name) parts.push(it.name);
+      parts.push((it.qty || 1) + " " + (it.unit || "יח׳"));
+      return parts.join(" ");
+    }).join("\n");
+    var receivedNow = Utilities.formatDate(new Date(), "Asia/Jerusalem", "dd/MM/yyyy HH:mm");
+    var contactAndPhone = [String(body.contactName || "").trim(), String(body.contactPhone || body.phone || "").trim()]
+      .filter(Boolean).join(" - ");
+    var driverDisplay = [String(body.driver || "").trim(), String(body.warehouse || "").trim()]
+      .filter(Boolean).join(" / ");
+    var palletsTotal = (Number(body.deposit60060 || 0) || 0) + (Number(body.deposit60006 || 0) || 0);
+
     var rowObj = {
       "מזהה הזמנה": orderId,
+      "מס' הזמנה": orderId,
+      "מס׳ הזמנה": orderId,
+      "מספר הזמנה": orderId,
+      "תאריך קליטה": receivedNow,
       "מספר לקוח": customerNo,
+      "מס' לקוח": customerNo,
+      "מס׳ לקוח": customerNo,
       "שם לקוח": customerName,
+      "לקוח": customerName,
       "כתובת": address,
+      "כתובת אספקה": address,
       "טלפון": String(body.contactPhone || body.phone || ""),
       "איש קשר": String(body.contactName || ""),
+      "איש קשר וטלפון": contactAndPhone,
       "תאריך אספקה": String(body.deliveryDate || ""),
       "חלון שעות": String(body.deliveryWindow || ""),
+      "שעה": String(body.deliveryWindow || ""),
+      "שעת אספקה": String(body.deliveryWindow || ""),
       "מחסן": String(body.warehouse || ""),
       "נהג": String(body.driver || ""),
+      "נהג / משאית": driverDisplay,
+      "משקל (טון)": body.totalWeightTons != null ? body.totalWeightTons : "",
+      "פקדון בלות (60002)": body.deposit60002 != null ? body.deposit60002 : "",
+      "בלות פקדון (60002)": body.deposit60002 != null ? body.deposit60002 : "",
+      "פקדון משטחים (60060/60006)": palletsTotal || "",
+      "פקדון משטחים (60060)": body.deposit60060 != null ? body.deposit60060 : "",
+      "משטחי סבן (60060)": body.deposit60060 != null ? body.deposit60060 : "",
       "הערות": String(body.notes || ""),
       "פריטים": itemsJson,
+      "פירוט מוצרים": itemsSummary || itemsJson,
+      "פירוט מוצרים ומק״טים": itemsSummary || itemsJson,
+      "פרטי הזמנה": itemsSummary || itemsJson,
       "Waze": waze,
+      "קישור Waze": waze,
       "Drive": driveUrl,
       "קובץ": fileUrl,
       "נוצר ב": new Date(),
-      "סטטוס": "חדש"
+      "סטטוס": "פתוחה",
+      "סטטוס סידור": "פתוחה"
     };
 
     var out = [];
@@ -324,9 +366,9 @@ function handleInjectNewOrder_(body) {
     for (var j = 0; j < headers.length; j++) {
       if (out[j] !== "") continue;
       var hk = noNorm_(headers[j]);
-      if (hk.indexOf("מזהה") >= 0 || hk.indexOf("order") >= 0) out[j] = orderId;
+      if (hk.indexOf("מזהה") >= 0 || hk.indexOf("order") >= 0 || (hk.indexOf("הזמנה") >= 0 && (hk.indexOf("מס") >= 0 || hk.indexOf("מספר") >= 0))) out[j] = orderId;
       else if (hk.indexOf("לקוח") >= 0 && hk.indexOf("שם") >= 0) out[j] = customerName;
-      else if (hk.indexOf("מספר") >= 0 && hk.indexOf("לקוח") >= 0) out[j] = customerNo;
+      else if (hk.indexOf("לקוח") >= 0 && (hk.indexOf("מספר") >= 0 || hk.indexOf("מס") >= 0)) out[j] = customerNo;
       else if (hk.indexOf("כתובת") >= 0 || hk.indexOf("אתר") >= 0) out[j] = address;
       else if (hk.indexOf("waze") >= 0) out[j] = waze;
       else if (hk.indexOf("drive") >= 0 || hk.indexOf("תיקי") >= 0) out[j] = driveUrl;

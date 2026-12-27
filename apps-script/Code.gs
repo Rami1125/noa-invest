@@ -128,6 +128,28 @@ function doGet(e) {
         }
         return jsonResponse(handleGetSiteDetails(p));
 
+      case "getOrderBootstrapData":
+        if (typeof handleGetOrderBootstrapData_ !== "function") {
+          return jsonResponse({
+            success: false,
+            error: "missing_handler",
+            message: "יש לוודא שקובץ NewOrder.gs קיים בפרויקט Apps Script"
+          });
+        }
+        return handleGetOrderBootstrapData_();
+
+      case "injectNewOrder":
+        if (typeof handleInjectNewOrder_ !== "function") {
+          return jsonResponse({
+            success: false,
+            error: "missing_handler",
+            message: "יש לוודא שקובץ NewOrder.gs קיים בפרויקט Apps Script"
+          });
+        }
+        return handleInjectNewOrder_(
+          p.payload ? JSON.parse(String(p.payload)) : p
+        );
+
       default:
         return jsonResponse({
           success: false,
@@ -376,6 +398,27 @@ function doPost(e) {
 
     if (action === "harelUploadAssign") {
       return handleWorkroomHarelAssign_(body);
+    }
+
+    if (action === "getOrderBootstrapData") {
+      if (typeof handleGetOrderBootstrapData_ !== "function") {
+        return jsonResponse({ success: false, error: "missing_handler", message: "NewOrder.gs חסר" });
+      }
+      return handleGetOrderBootstrapData_();
+    }
+
+    if (action === "injectNewOrder") {
+      if (typeof handleInjectNewOrder_ !== "function") {
+        return jsonResponse({ success: false, error: "missing_handler", message: "NewOrder.gs חסר" });
+      }
+      return handleInjectNewOrder_(body);
+    }
+
+    if (action === "updateOrderCustomerNumber") {
+      if (typeof handleUpdateOrderCustomerNumber_ !== "function") {
+        return jsonResponse({ success: false, error: "missing_handler", message: "NewOrder.gs חסר" });
+      }
+      return handleUpdateOrderCustomerNumber_(body);
     }
 
     return jsonResponse({ success: false, error: "unknown action: " + action });
